@@ -179,6 +179,34 @@ function useFlash() {
   return [on, flash];
 }
 
+// The small "+ Add ..." button an add box is tucked behind until it is wanted
+function AddPill({ onClick, disabled, children }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium disabled:opacity-50 ${pillOffCls}`}
+    >
+      <Plus size={12} /> {children}
+    </button>
+  );
+}
+
+// The x that closes an add box without adding anything
+function CancelButton({ onClick }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="Cancel"
+      className="flex-shrink-0 rounded-lg px-1.5 text-gray-400 hover:text-gray-700"
+    >
+      <X size={16} />
+    </button>
+  );
+}
+
 // A saved value shown as plain text; clicking it opens it for editing.
 // Empty, it shows a grey prompt instead.
 function ReadValue({ label, text, prompt, multiline, onEdit }) {
@@ -277,6 +305,8 @@ function Field({ label, value, onSave, maxLength, multiline, placeholder }) {
 }
 
 // A box that finds an existing profile by name or offers to create one.
+// With `addLabel` it is tucked behind a "+ {addLabel}" button until wanted,
+// and tucks away again once someone is linked or it is left empty.
 // onPick(person) / onCreate(name) do the linking; both may be async.
 function PersonPicker({
   people,
@@ -285,10 +315,12 @@ function PersonPicker({
   keepOpen,
   ariaLabel,
   placeholder,
+  addLabel,
   onPick,
   onCreate,
 }) {
   const [text, setText] = useState(initialText ?? '');
+  const [open, setOpen] = useState(!addLabel || !!initialText);
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState(false);
   const q = text.trim().toLowerCase();
@@ -304,7 +336,9 @@ function PersonPicker({
     await fn();
     setBusy(false);
     setText('');
+    if (addLabel) setOpen(false);
   };
+  if (!open) return <AddPill onClick={() => setOpen(true)}>{addLabel}</AddPill>;
   return (
     <div>
       <input
@@ -313,11 +347,24 @@ function PersonPicker({
         className={inputCls}
         placeholder={placeholder}
         maxLength={MAX_PERSON_NAME}
+        autoFocus={!!addLabel && !initialText}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onFocus={() => setFocused(true)}
-        // late enough that a tap on a choice below still lands
-        onBlur={() => setTimeout(() => setFocused(false), 200)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && addLabel) {
+            setText('');
+            setOpen(false);
+          }
+        }}
+        onBlur={(e) => {
+          const empty = !e.target.value.trim();
+          // late enough that a tap on a choice below still lands
+          setTimeout(() => {
+            setFocused(false);
+            if (addLabel && empty) setOpen(false);
+          }, 200);
+        }}
       />
       {q && (focused || keepOpen) && (
         <ul className="mt-1 divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-200 bg-white">
@@ -402,6 +449,7 @@ function SpouseField({ person, people, actions, onOpenPerson }) {
           initialText={person.spouse}
           keepOpen={!!person.spouse}
           ariaLabel="Spouse or partner"
+          addLabel="Add spouse / partner"
           placeholder="Type a name to link or create"
           onPick={(other) => actions.setSpouse(person.id, other)}
           onCreate={async (name) => {
@@ -458,6 +506,7 @@ function KidsField({ person, people, childLinks, actions, onOpenPerson }) {
           people={people}
           excludeIds={[person.id, person.spouse_id, ...kids.map((k) => k.id), ...parentIds]}
           ariaLabel="Add a child"
+          addLabel={kids.length ? 'Add another child' : 'Add a child'}
           placeholder={kids.length ? 'Add another: type a name' : 'Type a name to link or create'}
           onPick={(other) => actions.addChild(person.id, other)}
           onCreate={async (name) => {
@@ -647,6 +696,7 @@ function UpdateRow({ update, person, family, today, flash, actions, onOpenPerson
 function TagsField({ person, knownTags, onSave }) {
   const tags = tagsOf(person);
   const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const [saved, flash] = useFlash();
   const full = tags.length >= MAX_TAGS_PER_PERSON;
@@ -695,10 +745,13 @@ function TagsField({ person, knownTags, onSave }) {
         <p className="text-xs text-gray-500">
           {MAX_TAGS_PER_PERSON} tags is the most one person can have.
         </p>
+      ) : !open ? (
+        <AddPill onClick={() => setOpen(true)}>Add tag</AddPill>
       ) : (
         <input
           type="text"
           aria-label="Add a tag"
+          autoFocus
           className={inputCls}
           placeholder={tags.length ? 'Add another tag' : 'Add a tag, like College or Golf'}
           maxLength={MAX_TAG_LENGTH}
@@ -725,6 +778,7 @@ function TagsField({ person, knownTags, onSave }) {
           onBlur={() => {
             setFocused(false);
             if (typed) add(text);
+            setOpen(false);
           }}
         />
       )}
@@ -763,6 +817,7 @@ function PetsField({ person, onSave }) {
   const pets = Array.isArray(person.pets) ? person.pets : [];
   const [name, setName] = useState('');
   const [kind, setKind] = useState('');
+  const [adding, setAdding] = useState(false);
   const [saved, flash] = useFlash();
   const savePets = async (next) => {
     if (await onSave({ pets: next })) flash();
@@ -772,7 +827,17 @@ function PetsField({ person, onSave }) {
     const next = [...pets, { name: name.trim(), kind: kind.trim() }];
     setName('');
     setKind('');
+    setAdding(false);
     await savePets(next);
+  };
+  const cancel = () => {
+    setName('');
+    setKind('');
+    setAdding(false);
+  };
+  const onKeys = (e) => {
+    if (e.key === 'Enter') add();
+    else if (e.key === 'Escape') cancel();
   };
   return (
     <div>
@@ -809,36 +874,44 @@ function PetsField({ person, onSave }) {
               </button>
             </div>
           ))}
-          <div className="flex gap-2">
-            <input
-              type="text"
-              aria-label="Pet name"
-              className={`${inputCls} flex-[2]`}
-              placeholder="Pet's name"
-              maxLength={60}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && add()}
-            />
-            <input
-              type="text"
-              aria-label="Kind of pet"
-              className={`${inputCls} flex-1`}
-              placeholder="Dog"
-              maxLength={40}
-              value={kind}
-              onChange={(e) => setKind(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && add()}
-            />
-            <button
-              type="button"
-              onClick={add}
-              disabled={!name.trim() || pets.length >= 20}
-              className={`flex-shrink-0 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
-            >
-              Add
-            </button>
-          </div>
+          {!adding ? (
+            <AddPill onClick={() => setAdding(true)} disabled={pets.length >= 20}>
+              Add pet
+            </AddPill>
+          ) : (
+            <div className="flex gap-2">
+              <input
+                type="text"
+                aria-label="Pet name"
+                autoFocus
+                className={`${inputCls} flex-[2]`}
+                placeholder="Pet's name"
+                maxLength={60}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={onKeys}
+              />
+              <input
+                type="text"
+                aria-label="Kind of pet"
+                className={`${inputCls} flex-1`}
+                placeholder="Dog"
+                maxLength={40}
+                value={kind}
+                onChange={(e) => setKind(e.target.value)}
+                onKeyDown={onKeys}
+              />
+              <button
+                type="button"
+                onClick={add}
+                disabled={!name.trim() || pets.length >= 20}
+                className={`flex-shrink-0 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
+              >
+                Add
+              </button>
+              <CancelButton onClick={cancel} />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -1096,6 +1169,8 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
   const [reminderText, setReminderText] = useState('');
   const [reminderDate, setReminderDate] = useState(today);
   const [reminderRepeat, setReminderRepeat] = useState('');
+  const [reminderOpen, setReminderOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -1150,6 +1225,7 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
       setUpdateText('');
       setUpdateDate(today);
       setAlsoIds([]);
+      setUpdateOpen(false);
       setNewUpdateId(saved.id);
       setTimeout(() => setNewUpdateId((cur) => (cur === saved.id ? null : cur)), 2500);
     }
@@ -1164,6 +1240,7 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
     if (saved) {
       setReminderText('');
       setReminderRepeat('');
+      setReminderOpen(false);
     }
   };
 
@@ -1443,45 +1520,58 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
 
       <div className={cardCls}>
         <CardTitle icon={Bell}>Reminders</CardTitle>
-        <form onSubmit={submitReminder} className="space-y-2">
-          <input
-            type="text"
-            aria-label="Reminder"
-            className={inputCls}
-            placeholder={`e.g. Call ${person.name.split(' ')[0]}`}
-            maxLength={MAX_TASK_LENGTH}
-            value={reminderText}
-            onChange={(e) => setReminderText(e.target.value)}
-          />
-          <div className="flex gap-2">
+        {!reminderOpen ? (
+          <AddPill onClick={() => setReminderOpen(true)}>Add reminder</AddPill>
+        ) : (
+          <form onSubmit={submitReminder} className="space-y-2">
             <input
-              type="date"
-              aria-label="Reminder date"
-              className={`${inputCls} flex-1`}
-              value={reminderDate}
-              onChange={(e) => setReminderDate(e.target.value)}
+              type="text"
+              aria-label="Reminder"
+              autoFocus
+              className={inputCls}
+              placeholder={`e.g. Call ${person.name.split(' ')[0]}`}
+              maxLength={MAX_TASK_LENGTH}
+              value={reminderText}
+              onChange={(e) => setReminderText(e.target.value)}
             />
-            <select
-              aria-label="Repeat"
-              className={`${inputCls} flex-1`}
-              value={reminderRepeat}
-              onChange={(e) => setReminderRepeat(e.target.value)}
-            >
-              {REMINDER_REPEATS.map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button
-            type="submit"
-            disabled={!reminderText.trim() || !reminderDate || busy}
-            className={`w-full rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
-          >
-            Add to my to-do list
-          </button>
-        </form>
+            <div className="flex gap-2">
+              <input
+                type="date"
+                aria-label="Reminder date"
+                className={`${inputCls} flex-1`}
+                value={reminderDate}
+                onChange={(e) => setReminderDate(e.target.value)}
+              />
+              <select
+                aria-label="Repeat"
+                className={`${inputCls} flex-1`}
+                value={reminderRepeat}
+                onChange={(e) => setReminderRepeat(e.target.value)}
+              >
+                {REMINDER_REPEATS.map((r) => (
+                  <option key={r.value} value={r.value}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={!reminderText.trim() || !reminderDate || busy}
+                className={`flex-1 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
+              >
+                Add to my to-do list
+              </button>
+              <CancelButton
+                onClick={() => {
+                  setReminderText('');
+                  setReminderOpen(false);
+                }}
+              />
+            </div>
+          </form>
+        )}
         {myReminders.length > 0 && (
           <ul className="mt-3 divide-y divide-gray-100">
             {myReminders.map(({ row, due }) => (
@@ -1523,35 +1613,47 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
 
       <div className={cardCls}>
         <CardTitle icon={MessageSquare}>Updates</CardTitle>
-        <form onSubmit={submitUpdate} className="space-y-2">
-          <textarea
-            rows={2}
-            aria-label="New update"
-            className={inputCls}
-            placeholder="What's new with them?"
-            maxLength={MAX_UPDATE_LENGTH}
-            value={updateText}
-            onChange={(e) => setUpdateText(e.target.value)}
-          />
-          <AlsoPills family={family} ids={alsoIds} onChange={setAlsoIds} />
-          <div className="flex gap-2">
-            <input
-              type="date"
-              aria-label="Date of update"
-              className={`${inputCls} flex-1`}
-              value={updateDate}
-              max={today}
-              onChange={(e) => setUpdateDate(e.target.value)}
+        {!updateOpen ? (
+          <AddPill onClick={() => setUpdateOpen(true)}>Add update</AddPill>
+        ) : (
+          <form onSubmit={submitUpdate} className="space-y-2">
+            <textarea
+              rows={2}
+              aria-label="New update"
+              autoFocus
+              className={inputCls}
+              placeholder="What's new with them?"
+              maxLength={MAX_UPDATE_LENGTH}
+              value={updateText}
+              onChange={(e) => setUpdateText(e.target.value)}
             />
-            <button
-              type="submit"
-              disabled={!updateText.trim() || busy}
-              className={`flex-1 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
-            >
-              Save update
-            </button>
-          </div>
-        </form>
+            <AlsoPills family={family} ids={alsoIds} onChange={setAlsoIds} />
+            <div className="flex gap-2">
+              <input
+                type="date"
+                aria-label="Date of update"
+                className={`${inputCls} flex-1`}
+                value={updateDate}
+                max={today}
+                onChange={(e) => setUpdateDate(e.target.value)}
+              />
+              <button
+                type="submit"
+                disabled={!updateText.trim() || busy}
+                className={`flex-1 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
+              >
+                Save update
+              </button>
+              <CancelButton
+                onClick={() => {
+                  setUpdateText('');
+                  setAlsoIds([]);
+                  setUpdateOpen(false);
+                }}
+              />
+            </div>
+          </form>
+        )}
         {myUpdates.length === 0 ? (
           <p className="mt-3 text-xs text-gray-500">No updates yet.</p>
         ) : (
@@ -1724,6 +1826,7 @@ export default function PeopleView({
   const [kind, setKind] = useState('all');
   const [tagFilter, setTagFilter] = useState(null);
   const [newName, setNewName] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
   const [adding, setAdding] = useState(false);
 
   const data = useMemo(
@@ -1821,6 +1924,7 @@ export default function PeopleView({
     setAdding(false);
     if (made) {
       setNewName('');
+      setAddOpen(false);
       setOpenPersonId(made.id);
     }
   };
@@ -1922,40 +2026,71 @@ export default function PeopleView({
               </span>
             )}
           </div>
-          <form onSubmit={add} className="flex gap-2">
-            <input
-              type="text"
-              aria-label="New person's name"
-              className={inputCls}
-              placeholder={activeTag ? `Add a person tagged ${activeTag.tag}` : 'Add a person'}
-              maxLength={MAX_PERSON_NAME}
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-            />
-            <button
-              type="submit"
-              disabled={!newName.trim() || adding}
-              className={`flex flex-shrink-0 items-center gap-1 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
-            >
-              <Plus size={16} /> Add
-            </button>
-          </form>
+          {/* one box to search; the name box for a new person only shows once
+              Add is pressed */}
+          {!addOpen ? (
+            <div className="flex gap-2">
+              {people.length > 0 && (
+                <div className="relative flex-1">
+                  <Search
+                    size={15}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Search people"
+                    className={`${inputCls} pl-9`}
+                    placeholder="Search names, notes, updates"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setAddOpen(true)}
+                className={`flex flex-shrink-0 items-center gap-1 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
+              >
+                <Plus size={16} /> Add
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={add} className="flex gap-2">
+              <input
+                type="text"
+                aria-label="New person's name"
+                autoFocus
+                className={inputCls}
+                placeholder={
+                  activeTag ? `New person's name (tagged ${activeTag.tag})` : "New person's name"
+                }
+                maxLength={MAX_PERSON_NAME}
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setNewName('');
+                    setAddOpen(false);
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                disabled={!newName.trim() || adding}
+                className={`flex flex-shrink-0 items-center gap-1 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
+              >
+                <Plus size={16} /> Add
+              </button>
+              <CancelButton
+                onClick={() => {
+                  setNewName('');
+                  setAddOpen(false);
+                }}
+              />
+            </form>
+          )}
           {people.length > 0 && (
             <>
-              <div className="relative">
-                <Search
-                  size={15}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-                />
-                <input
-                  type="search"
-                  aria-label="Search people"
-                  className={`${inputCls} pl-9`}
-                  placeholder="Search names, notes, updates"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </div>
               <div className="flex gap-1.5">
                 {[{ value: 'all', label: 'All' }, ...KINDS.slice(0, 2)].map((k) => (
                   <button
