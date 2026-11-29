@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import {
   ArrowLeft,
   Plus,
@@ -176,44 +176,100 @@ function useFlash() {
   return [on, flash];
 }
 
-// A text box that saves when you leave it (or press Enter on one line) and
-// says "Saved" once it has. Its text starts from the saved value; the
-// person's page is rebuilt per person (keyed), so it never shows another
-// person's text.
+// A saved value shown as plain text; clicking it opens it for editing.
+// Empty, it shows a grey prompt instead.
+function ReadValue({ label, text, prompt, multiline, onEdit }) {
+  return (
+    <button
+      type="button"
+      onClick={onEdit}
+      aria-label={`Edit ${label}`}
+      className="group -mx-2 flex w-[calc(100%+1rem)] items-start gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--pa-200)]"
+    >
+      <span
+        className={`min-w-0 flex-1 break-words ${multiline ? 'whitespace-pre-wrap' : ''} ${
+          text ? 'text-gray-900' : 'text-gray-400'
+        }`}
+      >
+        {text || prompt}
+      </span>
+      <Pencil
+        size={13}
+        className="mt-0.5 flex-shrink-0 text-gray-300 group-hover:text-gray-500"
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
+// A value that reads as plain text until it is clicked. Then it is a text box
+// that saves when you leave it (or press Enter on one line; Escape undoes the
+// typing) and says "Saved" once it has.
 function Field({ label, value, onSave, maxLength, multiline, placeholder }) {
-  const [text, setText] = useState(value ?? '');
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  // what was just typed, shown until the save lands
+  const [pending, setPending] = useState(null);
   const [saved, flash] = useFlash();
+  const cancelled = useRef(false);
   const commit = async () => {
+    setEditing(false);
+    if (cancelled.current) {
+      cancelled.current = false;
+      return;
+    }
     const next = text.trim();
     if (next === (value ?? '')) return;
-    if (await onSave(next === '' ? null : next)) flash();
+    setPending(next);
+    const ok = await onSave(next === '' ? null : next);
+    setPending(null);
+    if (ok) flash();
   };
   const shared = {
     value: text,
     maxLength,
     placeholder,
+    autoFocus: true,
+    'aria-label': label,
     onChange: (e) => setText(e.target.value),
     onBlur: commit,
     className: inputCls,
   };
+  const onKeys = (e) => {
+    if (e.key === 'Escape') {
+      cancelled.current = true;
+      e.target.blur();
+    } else if (e.key === 'Enter' && !multiline) e.target.blur();
+  };
   return (
-    <label className="block">
+    <div>
       <span className={labelCls}>
         {label}
         <SavedTick show={saved} />
       </span>
-      {multiline ? (
-        <textarea rows={3} {...shared} />
-      ) : (
-        <input
-          type="text"
-          {...shared}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.target.blur();
+      {!editing ? (
+        <ReadValue
+          label={label}
+          text={pending ?? value}
+          prompt={placeholder ? `Add (${placeholder})` : 'Add'}
+          multiline={multiline}
+          onEdit={() => {
+            setText(value ?? '');
+            setEditing(true);
           }}
         />
+      ) : multiline ? (
+        <textarea
+          rows={4}
+          {...shared}
+          onKeyDown={onKeys}
+          // start typing at the end of what is there
+          onFocus={(e) => e.target.setSelectionRange(e.target.value.length, e.target.value.length)}
+        />
+      ) : (
+        <input type="text" {...shared} onKeyDown={onKeys} />
       )}
-    </label>
+    </div>
   );
 }
 
@@ -787,6 +843,11 @@ function PetsField({ person, onSave }) {
 }
 
 function BirthdayField({ person, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [saved, flash] = useFlash();
+  const save = async (patch) => {
+    if (await onSave(patch)) flash();
+  };
   const [month, setMonth] = useState(person.birthday_month ?? '');
   const [dayOf, setDayOf] = useState(person.birthday_day ?? '');
   const [year, setYear] = useState(person.birthday_year ?? '');
@@ -798,13 +859,13 @@ function BirthdayField({ person, onSave }) {
     if (m && d) {
       const day = Math.min(Number(d), daysInBirthdayMonth(Number(m)));
       if (day !== Number(d)) setDayOf(day); // e.g. the 31st in a 30-day month
-      onSave({
+      save({
         birthday_month: Number(m),
         birthday_day: day,
         birthday_year: validYear ? yearNum : null,
       });
     } else if (!m && !d && (person.birthday_month || person.birthday_day)) {
-      onSave({ birthday_month: null, birthday_day: null, birthday_year: null });
+      save({ birthday_month: null, birthday_day: null, birthday_year: null });
     }
   };
   const next = nextBirthday(person);
@@ -812,8 +873,24 @@ function BirthdayField({ person, onSave }) {
 
   return (
     <div>
-      <span className={labelCls}>Birthday</span>
-      <div className="flex gap-2">
+      <span className={labelCls}>
+        Birthday
+        <SavedTick show={saved} />
+      </span>
+      {!editing && (
+        <ReadValue
+          label="Birthday"
+          text={formatBirthday(person)}
+          prompt="Add"
+          onEdit={() => {
+            setMonth(person.birthday_month ?? '');
+            setDayOf(person.birthday_day ?? '');
+            setYear(person.birthday_year ?? '');
+            setEditing(true);
+          }}
+        />
+      )}
+      <div className={editing ? 'flex gap-2' : 'hidden'}>
         <select
           aria-label="Birthday month"
           className={`${inputCls} flex-[2]`}
@@ -857,7 +934,17 @@ function BirthdayField({ person, onSave }) {
           onBlur={() => {
             if (String(year) !== String(person.birthday_year ?? '')) commit(month, dayOf, year);
           }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.target.blur();
+          }}
         />
+        <button
+          type="button"
+          onClick={() => setEditing(false)}
+          className={`flex-shrink-0 rounded-lg px-3 py-2 text-sm ${solidBtnCls}`}
+        >
+          Done
+        </button>
       </div>
       {next && (
         <p className="mt-1 text-xs text-gray-500">
@@ -872,6 +959,7 @@ function BirthdayField({ person, onSave }) {
 function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson }) {
   const today = getLocalDateString(new Date());
   const [updateText, setUpdateText] = useState('');
+  const [touchEditing, setTouchEditing] = useState(false);
   const [updateDate, setUpdateDate] = useState(today);
   const [reminderText, setReminderText] = useState('');
   const [reminderDate, setReminderDate] = useState(today);
@@ -1088,8 +1176,6 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
               </div>
             ) : (
               <Field
-                // rebuilt when the place is changed from a spouse's or parent's page
-                key={person.lives_in ?? ''}
                 label="Currently lives"
                 value={person.lives_in}
                 maxLength={MAX_PERSON_FIELD}
@@ -1135,8 +1221,6 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
               )
             ) : (
               <Field
-                // rebuilt when the address is changed from a spouse's page
-                key={person.address ?? ''}
                 label="Address"
                 value={person.address}
                 maxLength={MAX_PERSON_FIELD}
@@ -1181,21 +1265,36 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
             multiline
             onSave={(v) => save({ notes: v })}
           />
-          <label className="block">
+          <div>
             <span className={labelCls}>Keep in touch</span>
-            <select
-              className={inputCls}
-              value={person.touch_months ?? ''}
-              onChange={(e) =>
-                save({ touch_months: e.target.value ? Number(e.target.value) : null })
-              }
-            >
-              {TOUCH_CHOICES.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
+            {touchEditing ? (
+              <select
+                aria-label="Keep in touch"
+                autoFocus
+                className={inputCls}
+                value={person.touch_months ?? ''}
+                onChange={(e) => {
+                  save({ touch_months: e.target.value ? Number(e.target.value) : null });
+                  setTouchEditing(false);
+                }}
+                onBlur={() => setTouchEditing(false)}
+              >
+                {TOUCH_CHOICES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <ReadValue
+                label="Keep in touch"
+                text={
+                  TOUCH_CHOICES.find((c) => c.value === String(person.touch_months ?? ''))?.label
+                }
+                prompt="Add"
+                onEdit={() => setTouchEditing(true)}
+              />
+            )}
             <span
               className={`mt-1 block text-xs ${
                 isOverdue(person, last) ? 'font-medium text-red-600' : 'text-gray-500'
@@ -1204,7 +1303,7 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
               Last contact: {formatAgo(last)}
               {isOverdue(person, last) ? ' · due to reach out' : ''}
             </span>
-          </label>
+          </div>
         </div>
       </div>
 
