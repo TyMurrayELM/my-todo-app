@@ -332,8 +332,20 @@ export function usePeople(session) {
 
   // Spouses live in the same place: put one profile's place on another
   const PLACE_FIELDS = ['lives_in', 'lives_lat', 'lives_lon', 'lives_label'];
+  const hasPlace = (p) => !!(p?.lives_in || p?.address);
+  // `from` is a profile, or a patch holding just the fields that changed. A
+  // profile with no address leaves the other profile's address alone.
   const copyPlace = async (from, toId) => {
-    const patch = Object.fromEntries(PLACE_FIELDS.map((f) => [f, from[f] ?? null]));
+    const patch = {};
+    if (!('id' in from) || from.lives_in || !from.address) {
+      PLACE_FIELDS.filter((f) => f in from).forEach((f) => {
+        patch[f] = from[f] ?? null;
+      });
+    }
+    if ('address' in from && (from.address || !('id' in from))) {
+      patch.address = from.address ?? null;
+    }
+    if (Object.keys(patch).length === 0) return;
     setPeople((prev) => prev.map((p) => (p.id === toId ? { ...p, ...patch } : p)));
     const { error: upError } = await supabase
       .from('people')
@@ -360,8 +372,19 @@ export function usePeople(session) {
     const parent = childLinks
       .filter((l) => l.child_id === childId)
       .map((l) => people.find((p) => p.id === l.parent_id))
-      .find((p) => p?.lives_in);
+      .find(hasPlace);
     if (parent) await copyPlace(parent, childId);
+    return ok;
+  };
+
+  // Save a street address. A spouse and any kids under 18 share it (clearing
+  // it clears it for all of them).
+  const saveAddress = async (id, text) => {
+    const patch = { address: text || null };
+    const spouseId = people.find((p) => p.id === id)?.spouse_id;
+    const ok = await savePerson(id, patch);
+    if (ok && spouseId) await copyPlace(patch, spouseId);
+    if (ok) await copyPlaceToMinors(patch, [id, spouseId].filter(Boolean));
     return ok;
   };
 
@@ -417,7 +440,7 @@ export function usePeople(session) {
     if (insError) return fail("Couldn't save that link", insError);
     setChildLinks((prev) => [...prev, ...data]);
     // a child already marked under 18 takes the parent's place
-    if (child.is_minor && parent.lives_in) await copyPlace(parent, child.id);
+    if (child.is_minor && hasPlace(parent)) await copyPlace(parent, child.id);
     return true;
   };
 
@@ -471,10 +494,10 @@ export function usePeople(session) {
     // Newly linked spouses share where they live: this profile's place if it
     // has one, else the spouse's
     if (spouse) {
-      if (me.lives_in) {
+      if (hasPlace(me)) {
         await copyPlace(me, spouse.id);
         await copyPlaceToMinors(me, [spouse.id]);
-      } else if (spouse.lives_in) {
+      } else if (hasPlace(spouse)) {
         await copyPlace(spouse, personId);
         await copyPlaceToMinors(spouse, [personId]);
       }
@@ -643,6 +666,7 @@ export function usePeople(session) {
     renameTag,
     deleteTag,
     saveLivesIn,
+    saveAddress,
     setMinor,
     deletePerson,
     addUpdate,

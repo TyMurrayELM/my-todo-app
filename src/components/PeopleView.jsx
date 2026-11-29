@@ -1122,6 +1122,40 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
               </p>
             )}
           </div>
+          <div>
+            {person.is_minor && parents.length > 0 ? (
+              person.address && (
+                <div>
+                  <span className={labelCls}>Address</span>
+                  <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+                    {person.address}
+                    <span className="text-gray-400"> · with parents</span>
+                  </div>
+                </div>
+              )
+            ) : (
+              <Field
+                // rebuilt when the address is changed from a spouse's page
+                key={person.address ?? ''}
+                label="Address"
+                value={person.address}
+                maxLength={MAX_PERSON_FIELD}
+                placeholder="Street, City, State ZIP"
+                onSave={(v) => actions.saveAddress(person.id, v)}
+              />
+            )}
+            {person.address && (
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(person.address)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 inline-flex items-center gap-1 text-xs text-gray-500 underline hover:text-gray-700"
+              >
+                <MapPin className="h-3 w-3" />
+                Open in Maps
+              </a>
+            )}
+          </div>
           <Field
             label="From"
             value={person.from_place}
@@ -1512,6 +1546,7 @@ export default function PeopleView({
             kidNames[p.id],
             p.from_place,
             p.lives_in,
+            p.address,
             p.has_pets && Array.isArray(p.pets) ? p.pets.map((x) => x.name).join(' ') : null,
             p.sports_teams,
             p.notes,

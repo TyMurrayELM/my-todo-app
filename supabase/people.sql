@@ -147,3 +147,8 @@ alter table public.people
 -- per tag whatever the capitals, and allows up to 12 per person.
 alter table public.people
   add column if not exists tags text[] not null default '{}';
+
+-- 12. Street address (added 2026-11-29) ------------------------------------------
+-- Optional. Shared with a spouse and kids under 18, like Currently lives.
+alter table public.people
+  add column if not exists address text check (char_length(address) <= 200);
