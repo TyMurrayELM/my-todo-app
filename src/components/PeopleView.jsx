@@ -19,7 +19,10 @@ import {
   Clock,
   CalendarDays,
   Tag,
+  Paperclip,
+  FileText,
 } from 'lucide-react';
+import { formatFileSize, fileProblem } from '../lib/files';
 import { getLocalDateString } from '../lib/dates';
 import { describeCustomFrequency } from '../lib/frequency';
 import SkyIcon from './SkyIcon';
@@ -842,6 +845,135 @@ function PetsField({ person, onSave }) {
   );
 }
 
+// Files attached to a person: a list to open or remove, and a button to add.
+function FilesCard({ person, actions }) {
+  const mine = actions.files.filter((f) => f.person_id === person.id);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const [saved, flash] = useFlash();
+  const [confirmId, setConfirmId] = useState(null);
+  const picker = useRef(null);
+
+  const attach = async (list) => {
+    setProblem(null);
+    setBusy(true);
+    let count = mine.length;
+    let added = 0;
+    for (const file of list) {
+      const why = fileProblem(file, count);
+      if (why) {
+        setProblem(list.length > 1 ? `${file.name}: ${why}` : why);
+        continue;
+      }
+      if (await actions.addFile(person.id, file)) {
+        count += 1;
+        added += 1;
+      }
+    }
+    setBusy(false);
+    if (added > 0) flash();
+  };
+
+  // The tab is opened on the click itself (a tab opened after waiting for the
+  // link is blocked as a pop-up), then pointed at the file.
+  const open = async (file) => {
+    const tab = window.open('', '_blank');
+    const url = await actions.fileUrl(file);
+    if (!url) {
+      tab?.close();
+      return;
+    }
+    if (tab) {
+      tab.opener = null;
+      tab.location.replace(url);
+    } else window.location.assign(url);
+  };
+
+  return (
+    <div className={cardCls}>
+      <CardTitle icon={Paperclip}>
+        Files
+        <SavedTick show={saved} />
+      </CardTitle>
+      {mine.length > 0 && (
+        <ul className="mb-3 space-y-1.5">
+          {mine.map((f) => (
+            <li
+              key={f.id}
+              className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2"
+            >
+              <FileText size={16} className="flex-shrink-0 text-gray-400" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => open(f)}
+                className={`min-w-0 flex-1 truncate text-left text-sm ${linkCls}`}
+                title={`Open ${f.name}`}
+              >
+                {f.name}
+              </button>
+              <span className="flex-shrink-0 text-xs text-gray-400">
+                {[formatFileSize(f.size), formatDay(f.created_at.slice(0, 10))]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              {confirmId === f.id ? (
+                <span className="flex flex-shrink-0 items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmId(null);
+                      actions.deleteFile(f);
+                    }}
+                    className="font-semibold text-red-600 hover:underline"
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmId(null)}
+                    className="text-gray-500 hover:underline"
+                  >
+                    Keep
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmId(f.id)}
+                  className="flex-shrink-0 text-gray-400 hover:text-red-600"
+                  aria-label={`Delete ${f.name}`}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <input
+        ref={picker}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const list = Array.from(e.target.files || []);
+          e.target.value = ''; // so the same file can be picked again
+          if (list.length > 0) attach(list);
+        }}
+      />
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => picker.current?.click()}
+        className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium disabled:opacity-50 ${pillOffCls}`}
+      >
+        <Plus size={12} /> {busy ? 'Uploading…' : 'Attach a file'}
+      </button>
+      {problem && <p className="mt-1.5 text-xs text-red-600">{problem}</p>}
+    </div>
+  );
+}
+
 function BirthdayField({ person, onSave }) {
   const [editing, setEditing] = useState(false);
   const [saved, flash] = useFlash();
@@ -1306,6 +1438,8 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
           </div>
         </div>
       </div>
+
+      <FilesCard person={person} actions={actions} />
 
       <div className={cardCls}>
         <CardTitle icon={Bell}>Reminders</CardTitle>

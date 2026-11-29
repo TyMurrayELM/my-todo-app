@@ -152,3 +152,61 @@ alter table public.people
 -- Optional. Shared with a spouse and kids under 18, like Currently lives.
 alter table public.people
   add column if not exists address text check (char_length(address) <= 200);
+
+-- 13. Files attached to a person (added 2026-11-29) ------------------------------
+-- The file itself sits in the private storage bucket "person-files" at
+-- {owner id}/{person id}/{file id}.{ext}; this table lists it under its real
+-- name. The app deletes the stored file before the row (and before a person).
+create table if not exists public.person_files (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  person_id uuid not null references public.people (id) on delete cascade,
+  name text not null check (char_length(name) between 1 and 200),
+  path text not null unique check (char_length(path) <= 300),
+  size bigint not null check (size > 0 and size <= 20971520),
+  mime text check (char_length(mime) <= 200),
+  created_at timestamptz not null default now()
+);
+create index if not exists person_files_person_idx on public.person_files (person_id);
+alter table public.person_files enable row level security;
+drop policy if exists "person_files: own rows, People access only" on public.person_files;
+create policy "person_files: own rows, People access only" on public.person_files
+  for all
+  using (
+    user_id = auth.uid()
+    and exists (select 1 from public.people_access a where a.user_id = auth.uid())
+  )
+  with check (
+    user_id = auth.uid()
+    and exists (select 1 from public.people_access a where a.user_id = auth.uid())
+  );
+
+-- Private bucket, 20 MB a file. Only the owner's own folder, People access only.
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('person-files', 'person-files', false, 20971520)
+on conflict (id) do update set public = false, file_size_limit = 20971520;
+
+drop policy if exists "person-files: read own" on storage.objects;
+create policy "person-files: read own" on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'person-files'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and exists (select 1 from public.people_access a where a.user_id = auth.uid())
+  );
+drop policy if exists "person-files: add own" on storage.objects;
+create policy "person-files: add own" on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'person-files'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and exists (select 1 from public.people_access a where a.user_id = auth.uid())
+  );
+drop policy if exists "person-files: delete own" on storage.objects;
+create policy "person-files: delete own" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'person-files'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and exists (select 1 from public.people_access a where a.user_id = auth.uid())
+  );

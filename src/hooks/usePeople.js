@@ -15,6 +15,7 @@ import {
   removeTag,
   renameTagIn,
 } from '../lib/people';
+import { FILES_BUCKET, displayFileName, storagePath, fileProblem } from '../lib/files';
 
 // Remembers which account has the People screen, so its button shows at once
 // on the next visit instead of after the check below. Holds a user id.
@@ -55,6 +56,8 @@ export function usePeople(session) {
   const [completions, setCompletions] = useState([]);
   // Parent -> child links between profiles: { id, parent_id, child_id }
   const [childLinks, setChildLinks] = useState([]);
+  // Files attached to people: { id, person_id, name, path, size, mime, created_at }
+  const [files, setFiles] = useState([]);
   // person id -> current weather where they live ({ tempF, sky, night, label })
   const [weather, setWeather] = useState(readSavedWeather);
   const [weatherTick, setWeatherTick] = useState(0);
@@ -136,8 +139,16 @@ export function usePeople(session) {
       .select('id,parent_id,child_id')
       .eq('user_id', userId);
     if (linksRes.error) logError('Error loading kids links:', linksRes.error);
+    // Attached files, likewise optional (supabase/people.sql, section 13)
+    const filesRes = await supabase
+      .from('person_files')
+      .select('id,person_id,name,path,size,mime,created_at')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+    if (filesRes.error) logError('Error loading files:', filesRes.error);
     if (seq !== loadSeq.current) return;
     setChildLinks(linksRes.data || []);
+    setFiles(filesRes.data || []);
     setPeople(peopleRes.data);
     setUpdates(updatesRes.data);
     setReminders(remindersRes.data);
@@ -508,6 +519,12 @@ export function usePeople(session) {
   // Removes the person, their updates, their birthday task and every reminder
   // not yet done. Finished one-time tasks stay in the week, unlinked.
   const deletePerson = async (id) => {
+    // their files first: once the person is gone nothing points at them
+    const paths = files.filter((f) => f.person_id === id).map((f) => f.path);
+    if (paths.length > 0) {
+      const { error: filesError } = await supabase.storage.from(FILES_BUCKET).remove(paths);
+      if (filesError) return fail("Couldn't delete their files", filesError);
+    }
     const open = reminders.filter((r) => r.person_id === id && (r.recurring || !r.completed));
     if (open.length > 0) {
       const { error: delError } = await supabase
@@ -534,6 +551,72 @@ export function usePeople(session) {
     setUpdates((prev) => prev.filter((u) => u.person_id !== id));
     setChildLinks((prev) => prev.filter((l) => l.parent_id !== id && l.child_id !== id));
     setReminders((prev) => prev.filter((r) => r.person_id !== id));
+    setFiles((prev) => prev.filter((f) => f.person_id !== id));
+    return true;
+  };
+
+  // Attach a file to a person. The file goes into private storage under this
+  // account's folder; its row holds the name it had on the device. Returns
+  // the row, or null with the reason in `error`.
+  const addFile = async (personId, file) => {
+    const problem = fileProblem(file, files.filter((f) => f.person_id === personId).length);
+    if (problem) {
+      setError(problem);
+      return null;
+    }
+    const id = crypto.randomUUID();
+    const path = storagePath(userId, personId, id, file.name);
+    const { error: upError } = await supabase.storage
+      .from(FILES_BUCKET)
+      .upload(path, file, { contentType: file.type || 'application/octet-stream' });
+    if (upError) return fail("Couldn't upload that file", upError);
+    const { data, error: insError } = await supabase
+      .from('person_files')
+      .insert([
+        {
+          id,
+          user_id: userId,
+          person_id: personId,
+          name: displayFileName(file.name),
+          path,
+          size: file.size,
+          mime: file.type || null,
+        },
+      ])
+      .select('id,person_id,name,path,size,mime,created_at')
+      .single();
+    if (insError) {
+      // don't leave a stored file that nothing lists
+      await supabase.storage.from(FILES_BUCKET).remove([path]);
+      return fail("Couldn't save that file", insError);
+    }
+    setFiles((prev) => [data, ...prev]);
+    return data;
+  };
+
+  // A link to a file that works for one minute, for opening it
+  const fileUrl = async (file) => {
+    const { data, error: urlError } = await supabase.storage
+      .from(FILES_BUCKET)
+      .createSignedUrl(file.path, 60);
+    if (urlError || !data?.signedUrl) {
+      logError("Couldn't open that file", urlError);
+      setError("Couldn't open that file");
+      return null;
+    }
+    return data.signedUrl;
+  };
+
+  const deleteFile = async (file) => {
+    const { error: rmError } = await supabase.storage.from(FILES_BUCKET).remove([file.path]);
+    if (rmError) return fail("Couldn't delete that file", rmError);
+    setFiles((prev) => prev.filter((f) => f.id !== file.id));
+    const { error: delError } = await supabase
+      .from('person_files')
+      .delete()
+      .eq('id', file.id)
+      .eq('user_id', userId);
+    if (delError) return fail("Couldn't delete that file", delError);
     return true;
   };
 
@@ -654,6 +737,7 @@ export function usePeople(session) {
     reminders,
     completions,
     childLinks,
+    files,
     weather,
     personNames,
     addPerson,
@@ -673,5 +757,8 @@ export function usePeople(session) {
     deleteUpdate,
     addReminder,
     deleteReminder,
+    addFile,
+    fileUrl,
+    deleteFile,
   };
 }
