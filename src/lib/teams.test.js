@@ -14,6 +14,7 @@ import {
   removeTeam,
   teamCounts,
   teamSearchText,
+  teamLogosOf,
   searchTeams,
   legacyPieces,
   dropLegacyPiece,
@@ -123,6 +124,19 @@ describe("a person's teams", () => {
     expect(text).toContain('arizona state sun devils');
     expect(text).toContain('asu');
     expect(text).toContain('real madrid');
+  });
+});
+
+describe('teamLogosOf', () => {
+  it('shows the first few logos and counts the rest', () => {
+    const got = teamLogosOf({ teams: ['nfl:22', 'x:Real Madrid', 'nba:21', 'mlb:29'] }, 2);
+    expect(got.shown.map((t) => t.name)).toEqual(['Arizona Cardinals', 'Phoenix Suns']);
+    expect(got.more).toBe(2);
+    expect(teamLogosOf({ teams: ['nfl:22'] })).toMatchObject({ more: 0 });
+  });
+  it('shows nothing for no teams, or only hand-typed ones', () => {
+    expect(teamLogosOf({ teams: ['x:Real Madrid'] })).toEqual({ shown: [], more: 0 });
+    expect(teamLogosOf({ name: 'no column yet' })).toEqual({ shown: [], more: 0 });
   });
 });
 

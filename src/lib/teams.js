@@ -123,6 +123,15 @@ export const teamSearchText = (person) =>
     })
     .join(' ');
 
+// The teams to draw as logos beside a person's name: the first `limit` that
+// have a logo, and how many of their other teams are left over (hand-typed
+// teams have no logo, so they only ever count towards `more`)
+export const teamLogosOf = (person, limit = 4) => {
+  const all = teamsOf(person).map(describeTeam);
+  const shown = all.filter((t) => t.logo).slice(0, limit);
+  return { shown, more: shown.length ? all.length - shown.length : 0 };
+};
+
 // ---- Finding a team from typed text -----------------------------------------
 // Short names people actually type, mapped to the word on the list
 const SLANG = {

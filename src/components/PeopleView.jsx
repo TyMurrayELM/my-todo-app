@@ -75,6 +75,7 @@ import {
   removeTeam,
   teamCounts,
   teamSearchText,
+  teamLogosOf,
   searchTeams,
   legacyMatches,
   dropLegacyPiece,
@@ -843,6 +844,24 @@ function TeamLogo({ team, size = 16 }) {
       style={{ width: size, height: size }}
       onError={() => setBroken(true)}
     />
+  );
+}
+
+// The logos of a person's teams in a row, beside their name on the list. The
+// first three; "+2" stands for the rest.
+function TeamLogos({ person }) {
+  const { shown, more } = teamLogosOf(person, 3);
+  if (!shown.length) return null;
+  const all = teamsOf(person)
+    .map((k) => describeTeam(k).name)
+    .join(', ');
+  return (
+    <span className="flex flex-shrink-0 items-center gap-1" title={all} aria-label={all}>
+      {shown.map((team) => (
+        <TeamLogo key={team.key} team={team} size={16} />
+      ))}
+      {more > 0 && <span className="text-[10px] font-medium text-gray-400">+{more}</span>}
+    </span>
   );
 }
 
@@ -2177,7 +2196,10 @@ export default function PeopleView({
       >
         <Avatar name={p.name} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-gray-900">{p.name}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-medium text-gray-900">{p.name}</span>
+            <TeamLogos person={p} />
+          </div>
           <div className="truncate text-xs text-gray-500">
             {[p.employer, p.lives_in || p.from_place, formatBirthday({ ...p, birthday_year: null })]
               .filter(Boolean)
