@@ -5,3 +5,4 @@ coverage
 package-lock.json
 *.min.js
 *.min.css
+src/lib/teamList.js

@@ -210,3 +210,11 @@ create policy "person-files: delete own" on storage.objects
     and (storage.foldername(name))[1] = auth.uid()::text
     and exists (select 1 from public.people_access a where a.user_id = auth.uid())
   );
+
+-- 14. Sports teams as a list (added 2026-12-04) ----------------------------------
+-- Keys like {"nfl:22", "x:Tucson Rattlers"}: a team on the app's built-in list
+-- (src/lib/teamList.js, from ESPN) or, after "x:", one typed by hand. The app
+-- allows up to 12 per person. The older free text stays in sports_teams until
+-- each piece is moved onto the list from the person's profile.
+alter table public.people
+  add column if not exists teams text[] not null default '{}';

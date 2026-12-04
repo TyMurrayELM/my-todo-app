@@ -19,6 +19,7 @@ import {
   Clock,
   CalendarDays,
   Tag,
+  Trophy,
   Paperclip,
   FileText,
 } from 'lucide-react';
@@ -61,6 +62,23 @@ import {
   removeTag,
   suggestTags,
 } from '../lib/people';
+import {
+  MAX_TEAMS_PER_PERSON,
+  MAX_CUSTOM_TEAM_LENGTH,
+  cleanTeamName,
+  customKey,
+  describeTeam,
+  hasTeamsColumn,
+  teamsOf,
+  hasTeam,
+  addTeam,
+  removeTeam,
+  teamCounts,
+  teamSearchText,
+  searchTeams,
+  legacyMatches,
+  dropLegacyPiece,
+} from '../lib/teams';
 
 const KINDS = [
   { value: 'personal', label: 'Personal' },
@@ -811,6 +829,203 @@ function TagsField({ person, knownTags, onSave }) {
   );
 }
 
+// A team's logo (from ESPN). Shows nothing for a hand-typed team, or when the
+// picture doesn't load.
+function TeamLogo({ team, size = 16 }) {
+  const [broken, setBroken] = useState(false);
+  if (!team.logo || broken) return null;
+  return (
+    <img
+      src={team.logo}
+      alt=""
+      loading="lazy"
+      className="flex-shrink-0 object-contain"
+      style={{ width: size, height: size }}
+      onError={() => setBroken(true)}
+    />
+  );
+}
+
+// A team to tap in a list of suggestions: logo, name, league
+function TeamOption({ team, onPick, disabled }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      // a tap must not take focus from the box, which would close it
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onPick}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium disabled:opacity-50 ${pillOffCls}`}
+    >
+      {team.logo ? <TeamLogo team={team} size={14} /> : <Plus size={12} />}
+      {team.name}
+      {team.league && <span className="font-normal text-gray-400">{team.league}</span>}
+    </button>
+  );
+}
+
+// A person's sports teams as chips with an x, and a box to add one. Typing
+// offers teams from the built-in list; one the list doesn't have can be kept
+// as typed. Whatever was in the old free-text box is shown underneath, piece
+// by piece, with the teams each piece could mean: a tap moves it onto the
+// list. Saves at once.
+function TeamsField({ person, knownCustom, onSave }) {
+  const teams = teamsOf(person);
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  const [saved, flash] = useFlash();
+  const full = teams.length >= MAX_TEAMS_PER_PERSON;
+
+  const save = async (patch) => {
+    if (await onSave(patch)) flash();
+  };
+  const add = (key) => {
+    setText('');
+    const next = addTeam(teams, key);
+    if (next !== teams) save({ teams: next });
+  };
+
+  const typed = cleanTeamName(text);
+  const suggestions = open && !full ? searchTeams(text, teams, knownCustom) : [];
+  const typedKey = customKey(text);
+  // offer what was typed as its own team unless that is already on offer
+  const offerTyped =
+    open &&
+    typed.length >= 2 &&
+    !hasTeam(person, typedKey) &&
+    !suggestions.some((t) => t.name.toLowerCase() === typed.toLowerCase());
+
+  const old = legacyMatches(person.sports_teams, teams);
+  // move one piece of the old text onto the list (or just drop it)
+  const settle = (piece, key) => {
+    const patch = { sports_teams: dropLegacyPiece(person.sports_teams, piece) };
+    if (key) patch.teams = addTeam(teams, key);
+    save(patch);
+  };
+
+  return (
+    <div>
+      <span className={labelCls}>
+        Sports teams
+        <SavedTick show={saved} />
+      </span>
+      {teams.length > 0 && (
+        <div className="mb-1.5 flex flex-wrap gap-1.5">
+          {teams.map((key) => {
+            const team = describeTeam(key);
+            return (
+              <span key={key} className={tagChipCls}>
+                <TeamLogo team={team} />
+                {team.name}
+                {team.league && <span className="font-normal opacity-70">{team.league}</span>}
+                <button
+                  type="button"
+                  aria-label={`Remove ${team.name}`}
+                  onClick={() => save({ teams: removeTeam(teams, key) })}
+                  className="-mr-1 rounded-full p-0.5 text-[color:var(--pa-700)] hover:bg-[color:var(--pa-100)]"
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      )}
+      {full ? (
+        <p className="text-xs text-gray-500">
+          {MAX_TEAMS_PER_PERSON} teams is the most one person can have.
+        </p>
+      ) : !open ? (
+        <AddPill onClick={() => setOpen(true)}>Add team</AddPill>
+      ) : (
+        <input
+          type="text"
+          aria-label="Add a team"
+          autoFocus
+          className={inputCls}
+          placeholder="Type a team, city or school"
+          maxLength={MAX_CUSTOM_TEAM_LENGTH}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              // the best match, or what was typed when nothing matches
+              if (suggestions.length) add(suggestions[0].key);
+              else if (offerTyped) add(typedKey);
+            } else if (e.key === 'Escape') {
+              e.target.blur();
+            }
+          }}
+          onBlur={() => {
+            // half-typed text is not a team: leaving the box adds nothing
+            setText('');
+            setOpen(false);
+          }}
+        />
+      )}
+      {(suggestions.length > 0 || offerTyped) && (
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {suggestions.map((team) => (
+            <TeamOption key={team.key} team={team} onPick={() => add(team.key)} />
+          ))}
+          {offerTyped && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => add(typedKey)}
+              className={`inline-flex items-center gap-0.5 rounded-full border border-dashed px-2.5 py-0.5 text-xs font-medium ${pillOffCls}`}
+            >
+              <Plus size={12} /> Keep &ldquo;{typed}&rdquo; as typed
+            </button>
+          )}
+        </div>
+      )}
+      {old.length > 0 && (
+        <div className="mt-2 space-y-2 rounded-lg border border-dashed border-gray-300 bg-gray-50 p-2.5">
+          <p className="text-xs text-gray-500">
+            Typed here before teams were a list. Tap the team each one means:
+          </p>
+          {old.map(({ piece, matches }, i) => (
+            <div key={`${piece}-${i}`}>
+              <div className="mb-1 break-words text-xs font-medium text-gray-700">
+                &ldquo;{piece}&rdquo;
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {matches.map((team) => (
+                  <TeamOption
+                    key={team.key}
+                    team={team}
+                    disabled={full}
+                    onPick={() => settle(piece, team.key)}
+                  />
+                ))}
+                {customKey(piece) && !hasTeam(person, customKey(piece)) && (
+                  <button
+                    type="button"
+                    disabled={full}
+                    onClick={() => settle(piece, customKey(piece))}
+                    className={`inline-flex items-center gap-0.5 rounded-full border border-dashed px-2.5 py-0.5 text-xs font-medium disabled:opacity-50 ${pillOffCls}`}
+                  >
+                    <Plus size={12} /> Keep as typed
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => settle(piece, null)}
+                  className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-xs text-gray-500 hover:text-red-600"
+                >
+                  <X size={12} /> Remove
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // "Has pets" checkbox; ticked, it opens a list of pets (name and kind) to
 // add to. Unticking hides the list but keeps what was entered.
 function PetsField({ person, onSave }) {
@@ -1209,6 +1424,14 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
 
   const save = (patch) => actions.savePerson(person.id, patch);
   const knownTags = useMemo(() => tagCounts(actions.people).map((x) => x.tag), [actions.people]);
+  // teams typed by hand on anyone, offered again so they stay one spelling
+  const knownCustomTeams = useMemo(
+    () =>
+      teamCounts(actions.people)
+        .filter((x) => x.team.custom)
+        .map((x) => x.key),
+    [actions.people]
+  );
 
   const submitUpdate = async (e) => {
     e.preventDefault();
@@ -1455,12 +1678,17 @@ function PersonDetail({ person, data, actions, onBack, onOpenDate, onOpenPerson 
             maxLength={MAX_PERSON_FIELD}
             onSave={(v) => save({ from_place: v })}
           />
-          <Field
-            label="Sports teams"
-            value={person.sports_teams}
-            maxLength={MAX_PERSON_LONG_FIELD}
-            onSave={(v) => save({ sports_teams: v })}
-          />
+          {hasTeamsColumn(person) ? (
+            <TeamsField person={person} knownCustom={knownCustomTeams} onSave={save} />
+          ) : (
+            // until the database has the teams list (supabase/people.sql, 14)
+            <Field
+              label="Sports teams"
+              value={person.sports_teams}
+              maxLength={MAX_PERSON_LONG_FIELD}
+              onSave={(v) => save({ sports_teams: v })}
+            />
+          )}
         </div>
       </div>
 
@@ -1825,6 +2053,7 @@ export default function PeopleView({
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('all');
   const [tagFilter, setTagFilter] = useState(null);
+  const [teamFilter, setTeamFilter] = useState(null);
   const [newName, setNewName] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -1861,6 +2090,15 @@ export default function PeopleView({
     ? (tagList.find((t) => t.tag.toLowerCase() === tagFilter.toLowerCase()) ?? null)
     : null;
 
+  // Teams followed on the list, most followed first. A filter whose team
+  // nobody follows any more shows everyone.
+  const teamList = useMemo(
+    () => teamCounts(people.filter((p) => !tucked.has(p.id))),
+    [people, tucked]
+  );
+  const activeTeam = teamFilter ? (teamList.find((t) => t.key === teamFilter) ?? null) : null;
+  const activeTeamKey = activeTeam?.key ?? null;
+
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const spouseName = Object.fromEntries(people.map((p) => [p.id, p.name]));
@@ -1872,6 +2110,7 @@ export default function PeopleView({
       .filter((p) => !tucked.has(p.id))
       .filter((p) => kind === 'all' || p.kind === kind || p.kind === 'both')
       .filter((p) => !activeTag || hasTag(p, activeTag.tag))
+      .filter((p) => !activeTeamKey || hasTeam(p, activeTeamKey))
       .filter(
         (p) =>
           !q ||
@@ -1885,6 +2124,7 @@ export default function PeopleView({
             p.address,
             p.has_pets && Array.isArray(p.pets) ? p.pets.map((x) => x.name).join(' ') : null,
             p.sports_teams,
+            teamSearchText(p),
             p.notes,
             tagsOf(p).join(' '),
           ].some((f) => f && f.toLowerCase().includes(q)) ||
@@ -1899,7 +2139,7 @@ export default function PeopleView({
           : null;
         return { p, last, overdue: isOverdue(p, last), hit };
       });
-  }, [people, childLinks, tucked, data, query, kind, activeTag]);
+  }, [people, childLinks, tucked, data, query, kind, activeTag, activeTeamKey]);
   const overdue = rows.filter((r) => r.overdue);
   const rest = rows.filter((r) => !r.overdue);
   // Everyone due, whatever the search box and filter are showing
@@ -2135,6 +2375,37 @@ export default function PeopleView({
                   })}
                 </div>
               )}
+              {teamList.length > 0 && (
+                <div
+                  className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5"
+                  role="group"
+                  aria-label="Filter by team"
+                >
+                  <Trophy
+                    size={14}
+                    className="mt-1.5 flex-shrink-0 text-gray-400"
+                    aria-hidden="true"
+                  />
+                  {teamList.map(({ key, count, team }) => {
+                    const on = activeTeamKey === key;
+                    return (
+                      <button
+                        key={key}
+                        aria-pressed={on}
+                        title={team.league ? `${team.name} (${team.league})` : team.name}
+                        onClick={() => setTeamFilter(on ? null : key)}
+                        className={`flex flex-shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium ${
+                          on ? pillOnCls : pillOffCls
+                        }`}
+                      >
+                        <TeamLogo team={team} size={14} />
+                        {team.name}
+                        <span className={on ? 'opacity-75' : 'text-gray-400'}>{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {activeTag && (
                 <TagFilterBar
                   key={activeTag.tag}
@@ -2154,7 +2425,7 @@ export default function PeopleView({
               )}
             </>
           )}
-          {!query.trim() && !activeTag && upcoming.length > 0 && (
+          {!query.trim() && !activeTag && !activeTeam && upcoming.length > 0 && (
             <div className={cardCls}>
               <CardTitle icon={CalendarDays}>Coming up</CardTitle>
               <ul className="-my-1">

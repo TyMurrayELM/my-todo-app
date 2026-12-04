@@ -36,3 +36,7 @@ and tell them what will break until they run it.
   Put new logic here and test it.
 - `src/hooks/useTodos.js` and `src/hooks/usePeople.js` own data loading and saving.
 - `src/components/PeopleView.jsx` is the People (relationship manager) screen.
+- Sports teams on a person are picked from a built-in list, not typed
+  (`src/lib/teams.js`; the list is `src/lib/teamList.js`, rebuilt from ESPN with
+  `node scripts/build-team-list.mjs` when a league changes). The old free text
+  (`sports_teams`) is kept and offered piece by piece on each profile to confirm.
