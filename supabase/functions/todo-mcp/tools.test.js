@@ -242,6 +242,17 @@ describe('list_todos', () => {
     expect(result.today).toBe('2026-12-11');
   });
 
+  it('says which account and list the connection is, when it knows', async () => {
+    const { ctx } = setup();
+    const plain = await listTodos(ctx, {});
+    expect('account' in plain || 'list' in plain).toBe(false);
+
+    const named = await listTodos({ ...ctx, account: 'me@example.com', list: 'work' }, {});
+    expect(named).toMatchObject({ account: 'me@example.com', list: 'work' });
+    // A label only: the to-dos are still this account's, whatever the name says
+    expect(named.todos.map((t) => t.id)).toEqual(plain.todos.map((t) => t.id));
+  });
+
   it('rejects bad input with a clear message', async () => {
     const { ctx } = setup();
     await rejects(listTodos(ctx, { from: '12/15/2026' }), /YYYY-MM-DD/);

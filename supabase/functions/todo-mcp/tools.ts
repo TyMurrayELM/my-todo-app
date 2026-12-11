@@ -55,6 +55,11 @@ export type ToolContext = {
   userId: string;
   timeZone: string;
   now?: () => Date;
+  // Which account this connection is, for Claude to tell two apart: the
+  // signed-in email and the name on the connector's address. Labels only;
+  // every read and write goes by userId.
+  account?: string | null;
+  list?: string | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -441,6 +446,8 @@ export const listTodos = async (ctx: ToolContext, rawArgs: unknown) => {
   const total = items.length;
   return {
     today,
+    ...(ctx.account ? { account: ctx.account } : {}),
+    ...(ctx.list ? { list: ctx.list } : {}),
     ...(hasRange
       ? { from, to }
       : {

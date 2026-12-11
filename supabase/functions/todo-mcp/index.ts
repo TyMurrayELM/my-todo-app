@@ -42,7 +42,7 @@ Deno.serve(
       const claims = data?.claims;
       if (error || !claims?.sub) return null;
       if (claims.role !== 'authenticated' || claims.is_anonymous) return null;
-      return { userId: claims.sub };
+      return { userId: claims.sub, email: claims.email };
     },
 
     // Every read and write runs as the signed-in user, under the database's

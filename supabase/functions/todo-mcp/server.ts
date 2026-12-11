@@ -3,6 +3,7 @@
 
 import { McpServer } from 'npm:@modelcontextprotocol/server@2.5.0';
 import { z } from 'npm:zod@4.6.7';
+import { whichAccount } from './auth.ts';
 import {
   MAX_BULK_MOVE,
   MAX_NOTES_LENGTH,
@@ -48,10 +49,11 @@ const repeat = (what: string) =>
 
 export const buildServer = (ctx: ToolContext): McpServer => {
   const server = new McpServer(
-    { name: 'tabs-day-todos', version: '1.0.0' },
+    { name: 'tabs-day-todos', version: '1.1.0' },
     {
       instructions:
-        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do, except move_todos, which moves several to one day. A repeating to-do has one id for the whole series and, for each day, that id followed by _YYYY-MM-DD; list_repeating shows every series with its schedule. Nothing can be deleted here.",
+        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do, except move_todos, which moves several to one day. A repeating to-do has one id for the whole series and, for each day, that id followed by _YYYY-MM-DD; list_repeating shows every series with its schedule. Nothing can be deleted here." +
+        whichAccount(ctx.account, ctx.list),
     }
   );
 
@@ -83,7 +85,7 @@ export const buildServer = (ctx: ToolContext): McpServer => {
     {
       title: 'List open to-dos',
       description:
-        'Find open (not completed) to-dos. Optional: a search term (matches the title, notes and sub-item titles) and a date range. With dates, returns the to-dos due in that range, including the days of repeating to-dos. With only `from`, the range is that day and the six after it; with only `to`, it starts today. Without dates, returns every open one-time to-do, the Task Bank (to-dos with no due date) and repeating to-dos for the next 7 days. Each to-do has id, title, due_date, status and sub_items.',
+        'Find open (not completed) to-dos. Optional: a search term (matches the title, notes and sub-item titles) and a date range. With dates, returns the to-dos due in that range, including the days of repeating to-dos. With only `from`, the range is that day and the six after it; with only `to`, it starts today. Without dates, returns every open one-time to-do, the Task Bank (to-dos with no due date) and repeating to-dos for the next 7 days. Each to-do has id, title, due_date, status and sub_items. `account` is the tabs.day account this connection is signed in to.',
       inputSchema: z.object({
         search: z.string().max(100).optional().describe('Words to look for'),
         from: day('First day of the range').optional(),
