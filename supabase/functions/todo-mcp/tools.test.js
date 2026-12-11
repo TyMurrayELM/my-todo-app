@@ -7,6 +7,7 @@ import {
   addSubtask,
   changeDate,
   createCalendarInvite,
+  moveTodos,
 } from './tools.ts';
 import { createFakeDb } from './testing/fakeDb.js';
 
@@ -597,6 +598,131 @@ describe('change_date', () => {
     await rejects(
       changeDate(ctx, { id: `${id(10)}_2026-12-14`, due_date: '2026-12-16' }),
       /A copy was made on 2026-12-16 .* shows on both days/
+    );
+  });
+});
+
+describe('move_todos', () => {
+  it('moves each to-do the way change_date does, in one call', async () => {
+    const { ctx, db } = setup();
+    const result = await moveTodos(ctx, {
+      ids: [id(1), id(2), id(4), `${id(10)}_2026-12-14`],
+      due_date: '2026-12-16',
+    });
+    expect(result).toMatchObject({
+      due_date: '2026-12-16',
+      requested: 4,
+      moved_count: 4,
+      not_moved_count: 0,
+      not_moved: [],
+    });
+    expect(result.moved.map((m) => [m.title, m.moved_from, m.due_date])).toEqual([
+      ['Call the dentist', '2026-12-11', '2026-12-16'],
+      ['Old overdue thing', '2026-11-02', '2026-12-16'],
+      ['Someday maybe', null, '2026-12-16'],
+      ['Weekly review', '2026-12-14', '2026-12-16'],
+    ]);
+    const target = { day: 'WEDNESDAY', actual_date: '2026-12-16T12:00:00.000Z' };
+    expect(db.writes.slice(0, 3)).toEqual([
+      { table: 'todos', op: 'update', values: target, ids: [id(1)] },
+      { table: 'todos', op: 'update', values: target, ids: [id(2)] },
+      { table: 'todos', op: 'update', values: target, ids: [id(4)] },
+    ]);
+    // the repeating one: a copy, the old day hidden, its sub-item copied
+    expect(db.writes.slice(3).map((w) => `${w.table} ${w.op}`)).toEqual([
+      'todos insert',
+      'recurring_completions upsert',
+      'todos insert',
+    ]);
+    const listed = await listTodos(ctx, { from: '2026-12-16', to: '2026-12-16' });
+    expect(listed.todos.map((t) => t.title).sort()).toEqual([
+      'Call the dentist',
+      'Old overdue thing',
+      'Someday maybe',
+      'Stretch',
+      'Weekly review',
+    ]);
+  });
+
+  it('moves the ones it can and says why the others did not move', async () => {
+    const { ctx, db } = setup();
+    const result = await moveTodos(ctx, {
+      ids: [id(1), id(6), id(999), id(90), `${id(12)}_2026-12-12`, id(10), id(2)],
+      due_date: '2026-12-16',
+    });
+    expect(result).toMatchObject({ requested: 7, moved_count: 2, not_moved_count: 5 });
+    expect(result.moved.map((m) => m.id)).toEqual([id(1), id(2)]);
+    expect(result.not_moved.map((n) => n.id)).toEqual([
+      id(6),
+      id(999),
+      id(90),
+      `${id(12)}_2026-12-12`,
+      id(10),
+    ]);
+    expect(result.not_moved[0].reason).toMatch(/sub-item/);
+    expect(result.not_moved[1].reason).toMatch(/No to-do found/);
+    expect(result.not_moved[2].reason).toMatch(/No to-do found/);
+    expect(result.not_moved[3].reason).toMatch(/already completed/);
+    expect(result.not_moved[4].reason).toMatch(/ends in _YYYY-MM-DD/);
+    expect(db.writes.map((w) => w.ids)).toEqual([[id(1)], [id(2)]]);
+    // someone else's to-do is untouched
+    expect(db.tables.todos.find((t) => t.id === id(90)).actual_date).toBe('2026-12-11');
+  });
+
+  it('counts a repeated id once', async () => {
+    const { ctx, db } = setup();
+    const result = await moveTodos(ctx, {
+      ids: [id(1), id(1).toUpperCase(), ` ${id(1)} `],
+      due_date: '2026-12-16',
+    });
+    expect(result).toMatchObject({ requested: 1, moved_count: 1 });
+    expect(db.writes).toHaveLength(1);
+  });
+
+  it('carries on after a database error on one of them', async () => {
+    const { ctx, db } = setup();
+    db.failNext('todos', 'update', 'connection reset');
+    const result = await moveTodos(ctx, { ids: [id(1), id(2)], due_date: '2026-12-16' });
+    expect(result.moved.map((m) => m.id)).toEqual([id(2)]);
+    expect(result.not_moved).toEqual([
+      { id: id(1), reason: 'Could not change the date: connection reset.' },
+    ]);
+  });
+
+  it('changes nothing when the request itself is wrong', async () => {
+    const { ctx, db } = setup();
+    await rejects(moveTodos(ctx, { due_date: '2026-12-16' }), /"ids" must be a list/);
+    await rejects(moveTodos(ctx, { ids: [], due_date: '2026-12-16' }), /at least one/);
+    await rejects(moveTodos(ctx, { ids: id(1), due_date: '2026-12-16' }), /must be a list/);
+    await rejects(moveTodos(ctx, { ids: [id(1)] }), /"due_date" is required/);
+    await rejects(moveTodos(ctx, { ids: [id(1)], due_date: '12/16/2026' }), /YYYY-MM-DD/);
+    await rejects(
+      moveTodos(ctx, { ids: [id(1), 'not-an-id'], due_date: '2026-12-16' }),
+      /"ids\[1\]" is not a valid id/
+    );
+    await rejects(
+      moveTodos(ctx, { ids: Array(51).fill(id(1)), due_date: '2026-12-16' }),
+      /at most 50/
+    );
+    await rejects(
+      moveTodos(ctx, { ids: [id(1)], due_date: '2026-12-16', all: true }),
+      /Unknown field/
+    );
+    expect(db.writes).toEqual([]);
+  });
+
+  it('moves a full batch of 50', async () => {
+    const { ctx, db } = setup();
+    const many = [];
+    for (let i = 0; i < 50; i++) {
+      const row = todo(500 + i, { text: `Bulk ${i}`, day: 'FRIDAY', actual_date: '2026-12-11' });
+      db.tables.todos.push({ completed: false, recurring: false, parent_task_id: null, ...row });
+      many.push(row.id);
+    }
+    const result = await moveTodos(ctx, { ids: many, due_date: '2026-12-14' });
+    expect(result).toMatchObject({ requested: 50, moved_count: 50, not_moved_count: 0 });
+    expect(db.tables.todos.filter((t) => t.day === 'MONDAY' && /^Bulk/.test(t.text))).toHaveLength(
+      50
     );
   });
 });

@@ -1,9 +1,10 @@
-// The MCP server: the six tools Claude sees, with their descriptions and
+// The MCP server: the tools Claude sees, with their descriptions and
 // input shapes. The work itself is in tools.ts.
 
 import { McpServer } from 'npm:@modelcontextprotocol/server@2.5.0';
 import { z } from 'npm:zod@4.6.7';
 import {
+  MAX_BULK_MOVE,
   MAX_NOTES_LENGTH,
   MAX_TASK_LENGTH,
   ToolError,
@@ -14,6 +15,7 @@ import {
   completeTodo,
   createCalendarInvite,
   listTodos,
+  moveTodos,
 } from './tools.ts';
 
 const id = (what: string) =>
@@ -36,7 +38,7 @@ export const buildServer = (ctx: ToolContext): McpServer => {
     { name: 'tabs-day-todos', version: '1.0.0' },
     {
       instructions:
-        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do. Nothing can be deleted here.",
+        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do, except move_todos, which moves several to one day. Nothing can be deleted here.",
     }
   );
 
@@ -151,6 +153,25 @@ export const buildServer = (ctx: ToolContext): McpServer => {
       },
     },
     run(changeDate)
+  );
+
+  server.registerTool(
+    'move_todos',
+    {
+      title: 'Move several to-dos to one day',
+      description: `Move up to ${MAX_BULK_MOVE} to-dos to the same due date in one call, for example everything left over from yesterday to today. Each one moves the way change_date moves it. They are handled one by one: the answer lists the ones that moved and, under not_moved, the ones that did not with the reason. To move to-dos to different days, call this once per day.`,
+      inputSchema: z.object({
+        ids: z.array(id('Id of a to-do')).min(1).max(MAX_BULK_MOVE).describe('The to-dos to move'),
+        due_date: day('The new due date for all of them'),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    run(moveTodos)
   );
 
   server.registerTool(

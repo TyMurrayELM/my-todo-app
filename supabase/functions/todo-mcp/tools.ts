@@ -29,6 +29,7 @@ const MAX_LIST_LIMIT = 300;
 const MAX_GUESTS = 20;
 const MAX_EMAIL_LENGTH = 254;
 const MAX_EVENT_DAYS = 31;
+export const MAX_BULK_MOVE = 50;
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 20;
 const ID_CHUNK = 100;
@@ -740,6 +741,59 @@ export const changeDate = async (ctx: ToolContext, rawArgs: unknown) => {
     sub_items_copied: subItemsCopied,
     note: `Only the ${ref.date} occurrence moved. It is now a one-time to-do with a new id; the repeating to-do carries on as before.`,
     ...(subItemWarning ? { warning: subItemWarning } : {}),
+  };
+};
+
+// ---------- move_todos ----------
+
+// Moves several to-dos to one day. Each is moved by change_date, one after the
+// other, so a problem with one (a wrong id, a day already completed) is
+// reported for that one and the rest still move.
+export const moveTodos = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['ids', 'due_date']);
+  if (!Array.isArray(args.ids) || args.ids.length === 0) {
+    throw new ToolError('"ids" must be a list with at least one to-do id.');
+  }
+  if (args.ids.length > MAX_BULK_MOVE) {
+    throw new ToolError(
+      `Too many to-dos: ${args.ids.length}. One call moves at most ${MAX_BULK_MOVE}; send the rest in another call.`
+    );
+  }
+  const dueDate = optionalDate(args.due_date, 'due_date');
+  if (!dueDate) throw new ToolError('"due_date" is required, written as YYYY-MM-DD.');
+
+  // Every id is checked before anything moves; a repeated id counts once
+  const ids: string[] = [];
+  args.ids.forEach((value: unknown, index: number) => {
+    const ref = parseItemId(value, `ids[${index}]`);
+    const id = formatId(ref.uuid, ref.date);
+    if (!ids.includes(id)) ids.push(id);
+  });
+
+  const moved: Row[] = [];
+  const notMoved: { id: string; reason: string }[] = [];
+  for (const id of ids) {
+    try {
+      moved.push(await changeDate(ctx, { id, due_date: dueDate }));
+    } catch (error) {
+      if (!(error instanceof ToolError)) console.error('todo-mcp: move_todos item failed', error);
+      notMoved.push({
+        id,
+        reason:
+          error instanceof ToolError
+            ? error.message
+            : 'Something went wrong on the server for this one.',
+      });
+    }
+  }
+
+  return {
+    due_date: dueDate,
+    requested: ids.length,
+    moved_count: moved.length,
+    not_moved_count: notMoved.length,
+    moved,
+    not_moved: notMoved,
   };
 };
 

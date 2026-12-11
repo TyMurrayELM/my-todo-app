@@ -29,3 +29,6 @@ dist-ssr
 # Environment variables
 .env
 .env.local
+
+# Supabase command-line tool scratch files
+supabase/.temp
