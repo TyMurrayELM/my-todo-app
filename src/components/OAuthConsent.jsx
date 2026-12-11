@@ -79,7 +79,9 @@ export default function OAuthConsent({ authorizationId }) {
 
   const switchAccount = async () => {
     setStatus('working');
-    await supabase.auth.signOut();
+    // This browser only: the account being left may have its own connection
+    // to Claude, which a full sign-out would end
+    await supabase.auth.signOut({ scope: 'local' });
     setDetails(null);
     setStatus('signed-out');
   };

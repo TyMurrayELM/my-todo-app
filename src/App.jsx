@@ -460,7 +460,9 @@ function App() {
     try {
       // signOut clears its own session storage; don't wipe all of
       // localStorage — that would lose the theme preference too.
-      await supabase.auth.signOut();
+      // "local" ends this browser's sign-in only. The default ends every
+      // sign-in the account has: other devices and Claude's connector too.
+      await supabase.auth.signOut({ scope: 'local' });
       localStorage.removeItem(WEEK_CACHE_KEY); // saved copy of this user's week
       sessionStorage.removeItem('tabsView'); // the next sign-in starts on the tasks
       sessionStorage.removeItem('tabsOpenPerson');
