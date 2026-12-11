@@ -1,0 +1,11 @@
+# Settings for the Edge Functions in supabase/functions. Read by
+# `supabase functions deploy`.
+#
+# Do NOT run `supabase config push` from this folder. This file leaves out the
+# project's sign-in settings on purpose, and a push would overwrite the live
+# ones (site address, Google sign-in) with blanks.
+
+# todo-mcp checks the caller's sign-in itself. The gateway must let the first,
+# signed-out request through so Claude can find the sign-in page.
+[functions.todo-mcp]
+verify_jwt = false

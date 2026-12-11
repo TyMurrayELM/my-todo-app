@@ -1,0 +1,840 @@
+// The six to-do tools. Each one reads and writes the same rows, in the same
+// shape, as the app's src/hooks/useTodos.js, so a change made here looks like
+// any other edit when the app next loads. Nothing here deletes a row, and each
+// call works on one to-do (or builds one calendar link).
+//
+// `db` is a Supabase client signed in as the owner, so the database's own
+// row rules apply on top of the user_id filters below.
+
+import {
+  TASK_BANK,
+  actualDateValue,
+  addDays,
+  dayNameOf,
+  daysBetween,
+  isDateString,
+  occursOn,
+  todayIn,
+} from './lib/dates.ts';
+import { buildCalendarLink, parseEventTime } from './lib/calendar.ts';
+
+// Same limits as the app (src/lib/constants.js)
+export const MAX_TASK_LENGTH = 500;
+export const MAX_NOTES_LENGTH = 2000;
+
+const MAX_SEARCH_LENGTH = 100;
+const MAX_RANGE_DAYS = 92;
+const DEFAULT_LIST_LIMIT = 100;
+const MAX_LIST_LIMIT = 300;
+const MAX_GUESTS = 20;
+const MAX_EMAIL_LENGTH = 254;
+const MAX_EVENT_DAYS = 31;
+const PAGE_SIZE = 1000;
+const MAX_PAGES = 20;
+const ID_CHUNK = 100;
+
+// A problem the caller can fix or should be told about, in plain words.
+export class ToolError extends Error {}
+
+// deno-lint-ignore no-explicit-any
+type Row = any;
+
+export type ToolContext = {
+  // deno-lint-ignore no-explicit-any
+  db: any;
+  userId: string;
+  timeZone: string;
+  now?: () => Date;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
+
+const nowOf = (ctx: ToolContext) => (ctx.now ? ctx.now() : new Date());
+
+// ---------- input checks ----------
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const readArgs = (args: unknown, allowed: string[]): Record<string, unknown> => {
+  if (args === undefined || args === null) return {};
+  if (!isPlainObject(args)) throw new ToolError('The arguments must be an object.');
+  for (const key of Object.keys(args)) {
+    if (!allowed.includes(key)) {
+      throw new ToolError(`Unknown field "${key}". Allowed: ${allowed.join(', ')}.`);
+    }
+  }
+  return args;
+};
+
+const requiredText = (value: unknown, name: string, max: number): string => {
+  if (typeof value !== 'string') throw new ToolError(`"${name}" is required and must be text.`);
+  const trimmed = value.trim();
+  if (!trimmed) throw new ToolError(`"${name}" cannot be empty.`);
+  if (trimmed.length > max) {
+    throw new ToolError(
+      `"${name}" is too long: ${trimmed.length} characters, the limit is ${max}.`
+    );
+  }
+  return trimmed;
+};
+
+const optionalDate = (value: unknown, name: string): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  if (!isDateString(value)) {
+    throw new ToolError(`"${name}" must be a real date written as YYYY-MM-DD, like 2026-12-15.`);
+  }
+  return value;
+};
+
+type ItemRef = { uuid: string; date: string | null };
+
+// A to-do id is the row's id. One day of a repeating to-do is that id followed
+// by _YYYY-MM-DD, the same form the app uses on screen.
+const parseItemId = (value: unknown, name: string): ItemRef => {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ToolError(`"${name}" is required. Use an id returned by list_todos.`);
+  }
+  const text = value.trim();
+  const bad = new ToolError(
+    `"${name}" is not a valid id. Use an id exactly as list_todos returned it.`
+  );
+  if (text.length > 60) throw bad;
+  const [uuid, date, ...rest] = text.split('_');
+  if (rest.length > 0 || !UUID.test(uuid)) throw bad;
+  if (date !== undefined && !isDateString(date)) throw bad;
+  return { uuid: uuid.toLowerCase(), date: date ?? null };
+};
+
+const formatId = (uuid: string, date: string | null) => (date ? `${uuid}_${date}` : uuid);
+
+// ---------- database helpers ----------
+
+const fail = (action: string, error: { message?: string } | null): never => {
+  throw new ToolError(
+    `Could not ${action}: ${error?.message || 'the database returned an error'}.`
+  );
+};
+
+// Runs a list query page by page so a long list is never cut off silently.
+// deno-lint-ignore no-explicit-any
+const fetchAll = async (makeQuery: () => any, action: string): Promise<Row[]> => {
+  const rows: Row[] = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { data, error } = await makeQuery().range(
+      page * PAGE_SIZE,
+      page * PAGE_SIZE + PAGE_SIZE - 1
+    );
+    if (error) fail(action, error);
+    rows.push(...(data || []));
+    if (!data || data.length < PAGE_SIZE) break;
+  }
+  return rows;
+};
+
+const loadTodo = async (ctx: ToolContext, uuid: string): Promise<Row | null> => {
+  const { data, error } = await ctx.db
+    .from('todos')
+    .select('*')
+    .eq('id', uuid)
+    .eq('user_id', ctx.userId)
+    .maybeSingle();
+  if (error) fail('look up the to-do', error);
+  return data ?? null;
+};
+
+const loadSubItems = async (ctx: ToolContext, parentIds: string[]): Promise<Row[]> => {
+  const rows: Row[] = [];
+  for (let i = 0; i < parentIds.length; i += ID_CHUNK) {
+    const chunk = parentIds.slice(i, i + ID_CHUNK);
+    rows.push(
+      ...(await fetchAll(
+        () =>
+          ctx.db
+            .from('todos')
+            .select('*')
+            .eq('user_id', ctx.userId)
+            .in('parent_task_id', chunk)
+            .order('id'),
+        'load sub-items'
+      ))
+    );
+  }
+  return rows;
+};
+
+const notFound = (id: unknown) =>
+  new ToolError(
+    `No to-do found with id ${String(id).trim()}. It may have been deleted, or the id is from another account. Call list_todos to get current ids.`
+  );
+
+// The app treats a to-do as repeating only outside the Task Bank.
+const isRepeating = (row: Row) => !!row.recurring && row.day !== TASK_BANK;
+
+const bySortOrder = (a: Row, b: Row) => {
+  const pa = a.sort_order ?? Number.POSITIVE_INFINITY;
+  const pb = b.sort_order ?? Number.POSITIVE_INFINITY;
+  if (pa !== pb) return pa < pb ? -1 : 1;
+  return String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''));
+};
+
+const dateOf = (row: Row): string => String(row.actual_date).slice(0, 10);
+const titleOf = (row: Row): string => String(row.text ?? '').trim();
+
+const needsDay = (kind: string) =>
+  new ToolError(
+    `This ${kind} repeats, so the id must say which day: use the id from list_todos, which ends in _YYYY-MM-DD.`
+  );
+
+const dayNotExpected = (uuid: string) =>
+  new ToolError(`This to-do does not repeat, so its id has no date on the end. Use ${uuid}.`);
+
+const notOnThatDay = (date: string) =>
+  new ToolError(`That repeating to-do does not fall on ${date}. Call list_todos for its days.`);
+
+const movedAway = (date: string) =>
+  new ToolError(`The ${date} occurrence of that repeating to-do was already moved to another day.`);
+
+const loadCompletion = async (ctx: ToolContext, todoId: string, date: string) => {
+  const { data, error } = await ctx.db
+    .from('recurring_completions')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .eq('todo_id', todoId)
+    .eq('completion_date', date)
+    .maybeSingle();
+  if (error) fail('check that day', error);
+  return data ?? null;
+};
+
+// ---------- list_todos ----------
+
+export const listTodos = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['search', 'from', 'to', 'limit']);
+
+  let search = '';
+  if (args.search !== undefined && args.search !== null) {
+    if (typeof args.search !== 'string') throw new ToolError('"search" must be text.');
+    search = args.search.trim().toLowerCase();
+    if (search.length > MAX_SEARCH_LENGTH) {
+      throw new ToolError(`"search" is too long; the limit is ${MAX_SEARCH_LENGTH} characters.`);
+    }
+  }
+
+  let limit = DEFAULT_LIST_LIMIT;
+  if (args.limit !== undefined && args.limit !== null) {
+    if (
+      typeof args.limit !== 'number' ||
+      !Number.isInteger(args.limit) ||
+      args.limit < 1 ||
+      args.limit > MAX_LIST_LIMIT
+    ) {
+      throw new ToolError(`"limit" must be a whole number from 1 to ${MAX_LIST_LIMIT}.`);
+    }
+    limit = args.limit;
+  }
+
+  const today = todayIn(ctx.timeZone, nowOf(ctx));
+  let from = optionalDate(args.from, 'from');
+  let to = optionalDate(args.to, 'to');
+  const hasRange = !!(from || to);
+  if (from && !to) to = addDays(from, 6);
+  if (to && !from) from = today;
+  if (hasRange && from! > to!) {
+    throw new ToolError(`"from" (${from}) is after "to" (${to}). Give both dates.`);
+  }
+  if (hasRange && daysBetween(from!, to!) > MAX_RANGE_DAYS) {
+    throw new ToolError(`The date range is too long; the limit is ${MAX_RANGE_DAYS} days.`);
+  }
+  // Repeating to-dos have no end, so without dates they are listed for the
+  // week the app opens on: today and the six days after.
+  const windowFrom = hasRange ? from! : today;
+  const windowTo = hasRange ? to! : addDays(today, 6);
+
+  const base = () =>
+    ctx.db.from('todos').select('*').eq('user_id', ctx.userId).is('parent_task_id', null);
+
+  const [oneTimeRows, bankRows, templateRows, completions, subCompletions] = await Promise.all([
+    fetchAll(() => {
+      let query = base().eq('recurring', false).eq('completed', false);
+      if (hasRange) query = query.gte('actual_date', from).lte('actual_date', to);
+      return query.order('actual_date').order('id');
+    }, 'load to-dos'),
+    hasRange
+      ? Promise.resolve([] as Row[])
+      : fetchAll(
+          () => base().eq('day', TASK_BANK).eq('completed', false).order('id'),
+          'load the Task Bank'
+        ),
+    fetchAll(
+      () => base().eq('recurring', true).lte('actual_date', windowTo).order('id'),
+      'load repeating to-dos'
+    ),
+    fetchAll(
+      () =>
+        ctx.db
+          .from('recurring_completions')
+          .select('*')
+          .eq('user_id', ctx.userId)
+          .gte('completion_date', windowFrom)
+          .lte('completion_date', windowTo)
+          .order('id'),
+      'load completed days'
+    ),
+    fetchAll(
+      () =>
+        ctx.db
+          .from('recurring_subitem_completions')
+          .select('*')
+          .eq('user_id', ctx.userId)
+          .gte('completion_date', windowFrom)
+          .lte('completion_date', windowTo)
+          .order('id'),
+      'load completed sub-items'
+    ),
+  ]);
+
+  const dated = oneTimeRows.filter((row) => row.day !== TASK_BANK);
+  const templates = templateRows.filter(isRepeating);
+
+  const subRows = await loadSubItems(ctx, [
+    ...dated.map((r) => r.id),
+    ...bankRows.map((r) => r.id),
+    ...templates.map((r) => r.id),
+  ]);
+  const subsByParent = new Map<string, Row[]>();
+  for (const sub of subRows) {
+    const list = subsByParent.get(sub.parent_task_id) || [];
+    list.push(sub);
+    subsByParent.set(sub.parent_task_id, list);
+  }
+  for (const list of subsByParent.values()) list.sort(bySortOrder);
+
+  const doneDays = new Map<string, Row>();
+  for (const c of completions) doneDays.set(`${c.todo_id}|${String(c.completion_date)}`, c);
+  const doneSubs = new Set<string>();
+  for (const c of subCompletions) doneSubs.add(`${c.subitem_id}|${String(c.completion_date)}`);
+
+  type Item = Record<string, unknown> & { sub_items: Record<string, unknown>[] };
+  const extras = (row: Row) => ({
+    ...(row.notes ? { notes: row.notes } : {}),
+    ...(row.url ? { url: row.url } : {}),
+  });
+  const plainSubs = (row: Row) =>
+    (subsByParent.get(row.id) || []).map((sub) => ({
+      id: sub.id,
+      title: titleOf(sub),
+      status: sub.completed ? 'completed' : 'open',
+      ...(sub.notes ? { notes: sub.notes } : {}),
+    }));
+
+  const withDates: { item: Item; row: Row }[] = [];
+  for (const row of dated) {
+    withDates.push({
+      row,
+      item: {
+        id: row.id,
+        title: titleOf(row),
+        due_date: dateOf(row),
+        status: 'open',
+        ...extras(row),
+        sub_items: plainSubs(row),
+      },
+    });
+  }
+  for (let date = windowFrom; date <= windowTo; date = addDays(date, 1)) {
+    for (const row of templates) {
+      if (!occursOn(row, date)) continue;
+      // A row for that day means it is done, or was moved to another day
+      if (doneDays.has(`${row.id}|${date}`)) continue;
+      withDates.push({
+        row,
+        item: {
+          id: formatId(row.id, date),
+          title: titleOf(row),
+          due_date: date,
+          status: 'open',
+          repeats: row.repeat_frequency,
+          ...extras(row),
+          sub_items: (subsByParent.get(row.id) || []).map((sub) => ({
+            id: formatId(sub.id, date),
+            title: titleOf(sub),
+            status: doneSubs.has(`${sub.id}|${date}`) ? 'completed' : 'open',
+            ...(sub.notes ? { notes: sub.notes } : {}),
+          })),
+        },
+      });
+    }
+  }
+  withDates.sort(
+    (a, b) =>
+      String(a.item.due_date).localeCompare(String(b.item.due_date)) || bySortOrder(a.row, b.row)
+  );
+
+  const bank: Item[] = [...bankRows].sort(bySortOrder).map((row) => ({
+    id: row.id,
+    title: titleOf(row),
+    due_date: null,
+    in_task_bank: true,
+    status: 'open',
+    ...extras(row),
+    sub_items: plainSubs(row),
+  }));
+
+  let items: Item[] = [...withDates.map((entry) => entry.item), ...bank];
+  if (search) {
+    const has = (value: unknown) =>
+      typeof value === 'string' && value.toLowerCase().includes(search);
+    items = items.filter(
+      (item) => has(item.title) || has(item.notes) || item.sub_items.some((sub) => has(sub.title))
+    );
+  }
+
+  const total = items.length;
+  return {
+    today,
+    ...(hasRange
+      ? { from, to }
+      : {
+          note: `No dates were given: this is every open one-time to-do (oldest first), then the Task Bank (no due date). Repeating to-dos are listed for ${windowFrom} to ${windowTo} only.`,
+        }),
+    total_matching: total,
+    returned: Math.min(total, limit),
+    ...(total > limit ? { truncated: true } : {}),
+    todos: items.slice(0, limit),
+  };
+};
+
+// ---------- add_todo ----------
+
+export const addTodo = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['title', 'notes', 'due_date']);
+  const title = requiredText(args.title, 'title', MAX_TASK_LENGTH);
+  const dueDate = optionalDate(args.due_date, 'due_date');
+
+  let notes: string | null = null;
+  if (args.notes !== undefined && args.notes !== null) {
+    if (typeof args.notes !== 'string') throw new ToolError('"notes" must be text.');
+    if (args.notes.length > MAX_NOTES_LENGTH) {
+      throw new ToolError(
+        `"notes" is too long: ${args.notes.length} characters, the limit is ${MAX_NOTES_LENGTH}.`
+      );
+    }
+    notes = args.notes.trim() ? args.notes : null;
+  }
+
+  // With a date the to-do goes on that day's card. Without one it goes to the
+  // Task Bank, the app's list for to-dos with no day. The app stamps a Task
+  // Bank row with the day before the week on screen; the stamp is never shown.
+  const today = todayIn(ctx.timeZone, nowOf(ctx));
+  const row = {
+    user_id: ctx.userId,
+    text: title,
+    day: dueDate ? dayNameOf(dueDate) : TASK_BANK,
+    actual_date: actualDateValue(dueDate ?? addDays(today, -1)),
+    completed: false,
+    ...(notes ? { notes } : {}),
+  };
+
+  const { data, error } = await ctx.db.from('todos').insert([row]).select().single();
+  if (error || !data) fail('add the to-do', error);
+
+  return {
+    id: data.id,
+    title: titleOf(data),
+    due_date: dueDate,
+    ...(dueDate ? {} : { in_task_bank: true }),
+    status: 'open',
+    ...(data.notes ? { notes: data.notes } : {}),
+  };
+};
+
+// ---------- complete_todo ----------
+
+const markRowComplete = async (ctx: ToolContext, row: Row, completedAt: string) => {
+  const { data, error } = await ctx.db
+    .from('todos')
+    .update({ completed: true, completed_at: completedAt })
+    .eq('id', row.id)
+    .eq('user_id', ctx.userId)
+    .select('id');
+  if (error) fail('mark it complete', error);
+  if (!data || data.length === 0) throw notFound(row.id);
+};
+
+export const completeTodo = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['id']);
+  const ref = parseItemId(args.id, 'id');
+  const row = await loadTodo(ctx, ref.uuid);
+  if (!row) throw notFound(args.id);
+  const completedAt = nowOf(ctx).toISOString();
+
+  // --- a sub-item ---
+  if (row.parent_task_id) {
+    const parent = await loadTodo(ctx, row.parent_task_id);
+    if (!parent) throw notFound(args.id);
+    const result = (extra: Record<string, unknown>) => ({
+      id: formatId(row.id, isRepeating(parent) ? ref.date : null),
+      title: titleOf(row),
+      kind: 'sub-item',
+      parent_title: titleOf(parent),
+      status: 'completed',
+      ...extra,
+    });
+
+    if (!isRepeating(parent)) {
+      if (ref.date) throw dayNotExpected(row.id);
+      if (row.completed) return result({ already_completed: true, completed_at: row.completed_at });
+      await markRowComplete(ctx, row, completedAt);
+      return result({ completed_at: completedAt });
+    }
+
+    // Under a repeating to-do a sub-item is ticked per day, in its own table
+    if (!ref.date) throw needsDay('sub-item');
+    if (!occursOn(parent, ref.date)) throw notOnThatDay(ref.date);
+    const parentDay = await loadCompletion(ctx, parent.id, ref.date);
+    if (parentDay?.skipped) throw movedAway(ref.date);
+
+    const { data: existing, error: existingError } = await ctx.db
+      .from('recurring_subitem_completions')
+      .select('*')
+      .eq('user_id', ctx.userId)
+      .eq('subitem_id', row.id)
+      .eq('completion_date', ref.date)
+      .maybeSingle();
+    if (existingError) fail('check that sub-item', existingError);
+    if (existing) {
+      return result({
+        day: ref.date,
+        already_completed: true,
+        completed_at: existing.completed_at,
+      });
+    }
+
+    const { error } = await ctx.db.from('recurring_subitem_completions').upsert(
+      [
+        {
+          user_id: ctx.userId,
+          subitem_id: row.id,
+          parent_todo_id: parent.id,
+          completion_date: ref.date,
+          completed_at: completedAt,
+        },
+      ],
+      { onConflict: 'subitem_id,completion_date' }
+    );
+    if (error) fail('mark it complete', error);
+    return result({ day: ref.date, completed_at: completedAt });
+  }
+
+  // --- a to-do ---
+  const result = (extra: Record<string, unknown>) => ({
+    id: formatId(row.id, isRepeating(row) ? ref.date : null),
+    title: titleOf(row),
+    kind: 'to-do',
+    status: 'completed',
+    ...extra,
+  });
+
+  if (!isRepeating(row)) {
+    if (ref.date) throw dayNotExpected(row.id);
+    if (row.completed) return result({ already_completed: true, completed_at: row.completed_at });
+    await markRowComplete(ctx, row, completedAt);
+    return result({ completed_at: completedAt });
+  }
+
+  // One day of a repeating to-do is ticked with a row for that day
+  if (!ref.date) throw needsDay('to-do');
+  if (!occursOn(row, ref.date)) throw notOnThatDay(ref.date);
+  const existing = await loadCompletion(ctx, row.id, ref.date);
+  if (existing?.skipped) throw movedAway(ref.date);
+  if (existing) {
+    return result({ day: ref.date, already_completed: true, completed_at: existing.completed_at });
+  }
+
+  const { error } = await ctx.db.from('recurring_completions').upsert(
+    [
+      {
+        user_id: ctx.userId,
+        todo_id: row.id,
+        completion_date: ref.date,
+        completed_at: completedAt,
+        skipped: false,
+      },
+    ],
+    { onConflict: 'todo_id,completion_date' }
+  );
+  if (error) fail('mark it complete', error);
+  return result({ day: ref.date, completed_at: completedAt });
+};
+
+// ---------- add_subtask ----------
+
+export const addSubtask = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['todo_id', 'title']);
+  const ref = parseItemId(args.todo_id, 'todo_id');
+  const title = requiredText(args.title, 'title', MAX_TASK_LENGTH);
+
+  const parent = await loadTodo(ctx, ref.uuid);
+  if (!parent) throw notFound(args.todo_id);
+  if (parent.parent_task_id) {
+    throw new ToolError(
+      'That id is a sub-item. Sub-items cannot have their own sub-items; use the id of the to-do above it.'
+    );
+  }
+  const repeating = isRepeating(parent);
+  if (ref.date && !repeating) throw dayNotExpected(parent.id);
+  if (ref.date && !occursOn(parent, ref.date)) throw notOnThatDay(ref.date);
+
+  // As the app does: the day card it was added from, and the moment it was added
+  const day = ref.date ? dayNameOf(ref.date) : (parent.day ?? dayNameOf(dateOf(parent)));
+  const { data, error } = await ctx.db
+    .from('todos')
+    .insert([
+      {
+        user_id: ctx.userId,
+        text: title,
+        day,
+        actual_date: nowOf(ctx).toISOString(),
+        completed: false,
+        parent_task_id: parent.id,
+      },
+    ])
+    .select()
+    .single();
+  if (error || !data) fail('add the sub-item', error);
+
+  return {
+    id: formatId(data.id, repeating ? ref.date : null),
+    title: titleOf(data),
+    status: 'open',
+    parent_id: formatId(parent.id, repeating ? ref.date : null),
+    parent_title: titleOf(parent),
+    ...(repeating
+      ? { note: 'The to-do repeats, so this sub-item shows on every day it comes up.' }
+      : {}),
+  };
+};
+
+// ---------- change_date ----------
+
+export const changeDate = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['id', 'due_date']);
+  const ref = parseItemId(args.id, 'id');
+  const dueDate = optionalDate(args.due_date, 'due_date');
+  if (!dueDate) throw new ToolError('"due_date" is required, written as YYYY-MM-DD.');
+
+  const row = await loadTodo(ctx, ref.uuid);
+  if (!row) throw notFound(args.id);
+  if (row.parent_task_id) {
+    throw new ToolError(
+      'That id is a sub-item. A sub-item has no date of its own; change the date of the to-do above it.'
+    );
+  }
+  const target = { day: dayNameOf(dueDate), actual_date: actualDateValue(dueDate) };
+
+  if (!isRepeating(row)) {
+    if (ref.date) throw dayNotExpected(row.id);
+    const movedFrom = row.day === TASK_BANK ? null : dateOf(row);
+    const { data, error } = await ctx.db
+      .from('todos')
+      .update(target)
+      .eq('id', row.id)
+      .eq('user_id', ctx.userId)
+      .select('id');
+    if (error) fail('change the date', error);
+    if (!data || data.length === 0) throw notFound(args.id);
+    return {
+      id: row.id,
+      title: titleOf(row),
+      due_date: dueDate,
+      moved_from: movedFrom,
+      ...(row.day === TASK_BANK ? { moved_out_of_task_bank: true } : {}),
+      status: row.completed ? 'completed' : 'open',
+    };
+  }
+
+  // One day of a repeating to-do. The app moves it by making a one-time copy
+  // on the new day and hiding the repeating to-do on the old day; the rest of
+  // the series stays as it is.
+  if (!ref.date) throw needsDay('to-do');
+  if (!occursOn(row, ref.date)) throw notOnThatDay(ref.date);
+  const existing = await loadCompletion(ctx, row.id, ref.date);
+  if (existing?.skipped) throw movedAway(ref.date);
+  if (existing) {
+    throw new ToolError(`The ${ref.date} occurrence is already completed, so it was not moved.`);
+  }
+  if (dueDate === ref.date) {
+    return {
+      id: formatId(row.id, ref.date),
+      title: titleOf(row),
+      due_date: dueDate,
+      moved_from: ref.date,
+      unchanged: true,
+      status: 'open',
+    };
+  }
+
+  const subItems = (await loadSubItems(ctx, [row.id])).sort(bySortOrder);
+
+  const { data: copy, error: copyError } = await ctx.db
+    .from('todos')
+    .insert([
+      {
+        user_id: ctx.userId,
+        text: titleOf(row),
+        ...target,
+        completed: false,
+        recurring: false,
+        url: row.url,
+        notes: row.notes,
+        ...(row.person_id ? { person_id: row.person_id } : {}),
+      },
+    ])
+    .select('id')
+    .single();
+  if (copyError || !copy) fail('move the to-do', copyError);
+
+  const { error: skipError } = await ctx.db.from('recurring_completions').upsert(
+    [
+      {
+        user_id: ctx.userId,
+        todo_id: row.id,
+        completion_date: ref.date,
+        completed_at: nowOf(ctx).toISOString(),
+        skipped: true,
+      },
+    ],
+    { onConflict: 'todo_id,completion_date' }
+  );
+  if (skipError) {
+    throw new ToolError(
+      `A copy was made on ${dueDate} (id ${copy.id}) but the ${ref.date} occurrence could not be hidden: ${skipError.message}. The to-do now shows on both days; remove one in the app.`
+    );
+  }
+
+  let subItemsCopied = 0;
+  let subItemWarning: string | undefined;
+  if (subItems.length > 0) {
+    const { error: subError } = await ctx.db.from('todos').insert(
+      subItems.map((sub) => ({
+        user_id: ctx.userId,
+        text: titleOf(sub),
+        ...target,
+        completed: false,
+        parent_task_id: copy.id,
+      }))
+    );
+    if (subError) subItemWarning = `The sub-items were not copied: ${subError.message}.`;
+    else subItemsCopied = subItems.length;
+  }
+
+  return {
+    id: copy.id,
+    title: titleOf(row),
+    due_date: dueDate,
+    moved_from: ref.date,
+    replaced_id: formatId(row.id, ref.date),
+    status: 'open',
+    sub_items_copied: subItemsCopied,
+    note: `Only the ${ref.date} occurrence moved. It is now a one-time to-do with a new id; the repeating to-do carries on as before.`,
+    ...(subItemWarning ? { warning: subItemWarning } : {}),
+  };
+};
+
+// ---------- create_calendar_invite ----------
+
+export const createCalendarInvite = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['todo_id', 'start', 'end', 'guests']);
+  const ref = parseItemId(args.todo_id, 'todo_id');
+
+  const timeHelp =
+    "Write it as YYYY-MM-DDTHH:MM, like 2026-12-15T14:00 (read in the owner's time zone), or with an offset, like 2026-12-15T14:00:00-07:00.";
+  const start = parseEventTime(args.start);
+  if (!start) throw new ToolError(`"start" is missing or not a real date and time. ${timeHelp}`);
+  const end = parseEventTime(args.end);
+  if (!end) throw new ToolError(`"end" is missing or not a real date and time. ${timeHelp}`);
+  if (start.kind !== end.kind) {
+    throw new ToolError(
+      '"start" and "end" must be written the same way: both with an offset, or both without.'
+    );
+  }
+  if (end.ms <= start.ms) throw new ToolError('"end" must be after "start".');
+  if (end.ms - start.ms > MAX_EVENT_DAYS * 24 * 60 * 60 * 1000) {
+    throw new ToolError(`The event is too long; the limit is ${MAX_EVENT_DAYS} days.`);
+  }
+
+  const guests: string[] = [];
+  if (args.guests !== undefined && args.guests !== null) {
+    if (!Array.isArray(args.guests))
+      throw new ToolError('"guests" must be a list of email addresses.');
+    if (args.guests.length > MAX_GUESTS) {
+      throw new ToolError(`Too many guests; the limit is ${MAX_GUESTS}.`);
+    }
+    const seen = new Set<string>();
+    for (const guest of args.guests) {
+      const email = typeof guest === 'string' ? guest.trim() : '';
+      if (!email || email.length > MAX_EMAIL_LENGTH || !EMAIL.test(email)) {
+        throw new ToolError(`"${String(guest).slice(0, 80)}" is not a valid email address.`);
+      }
+      if (seen.has(email.toLowerCase())) continue;
+      seen.add(email.toLowerCase());
+      guests.push(email);
+    }
+  }
+
+  const row = await loadTodo(ctx, ref.uuid);
+  if (!row) throw notFound(args.todo_id);
+  if (row.parent_task_id) {
+    throw new ToolError(
+      'That id is a sub-item. Calendar invites are made from a to-do; use the id of the to-do above it.'
+    );
+  }
+  const repeating = isRepeating(row);
+  if (ref.date && !repeating) throw dayNotExpected(row.id);
+  if (ref.date && !occursOn(row, ref.date)) throw notOnThatDay(ref.date);
+
+  const subRows = (await loadSubItems(ctx, [row.id])).sort(bySortOrder);
+  const doneSubs = new Set<string>();
+  if (repeating && ref.date && subRows.length > 0) {
+    const { data, error } = await ctx.db
+      .from('recurring_subitem_completions')
+      .select('*')
+      .eq('user_id', ctx.userId)
+      .eq('parent_todo_id', row.id)
+      .eq('completion_date', ref.date);
+    if (error) fail('load the sub-items', error);
+    for (const c of data || []) doneSubs.add(c.subitem_id);
+  }
+
+  const { url, recurrence } = buildCalendarLink({
+    task: {
+      text: titleOf(row),
+      notes: row.notes,
+      url: row.url,
+      recurring: repeating,
+      repeatFrequency: row.repeat_frequency || 'daily',
+      subItems: subRows.map((sub) => ({
+        text: titleOf(sub),
+        completed: repeating ? doneSubs.has(sub.id) : !!sub.completed,
+      })),
+    },
+    start,
+    end,
+    guests,
+    timeZone: ctx.timeZone,
+  });
+
+  return {
+    event_link: url,
+    title: titleOf(row),
+    start: String(args.start).trim(),
+    end: String(args.end).trim(),
+    ...(start.kind === 'local' ? { time_zone: ctx.timeZone } : {}),
+    guests,
+    ...(recurrence ? { repeats: row.repeat_frequency || 'daily' } : {}),
+    next_step:
+      'Nothing is on the calendar yet. Opening event_link shows the event filled in, in Google Calendar; pressing Save there creates it and emails the guests.',
+  };
+};

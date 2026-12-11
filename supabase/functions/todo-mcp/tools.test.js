@@ -1,0 +1,698 @@
+import { describe, it, expect } from 'vitest';
+import {
+  ToolError,
+  listTodos,
+  addTodo,
+  completeTodo,
+  addSubtask,
+  changeDate,
+  createCalendarInvite,
+} from './tools.ts';
+import { createFakeDb } from './testing/fakeDb.js';
+
+const ME = '11111111-1111-4111-8111-111111111111';
+const OTHER = '22222222-2222-4222-8222-222222222222';
+const id = (n) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+// 8:00 on Friday 2026-12-11 in Phoenix
+const NOW = new Date('2026-12-11T15:00:00.000Z');
+
+const todo = (n, fields) => ({ id: id(n), user_id: ME, ...fields });
+
+const seed = () => ({
+  todos: [
+    todo(1, { text: 'Call the dentist', day: 'FRIDAY', actual_date: '2026-12-11', sort_order: 1 }),
+    todo(2, { text: 'Old overdue thing', day: 'MONDAY', actual_date: '2026-11-02' }),
+    todo(3, { text: 'Done already', day: 'FRIDAY', actual_date: '2026-12-11', completed: true }),
+    todo(4, { text: 'Someday maybe', day: 'TASK_BANK', actual_date: '2026-10-01' }),
+    todo(5, {
+      text: 'Plan trip ',
+      day: 'TUESDAY',
+      actual_date: '2026-12-15',
+      notes: 'Ask about the dentist too',
+      url: 'https://example.com/trip',
+    }),
+    // sub-items of 5
+    todo(6, {
+      text: 'Book flights',
+      day: 'TUESDAY',
+      actual_date: '2026-12-01',
+      parent_task_id: id(5),
+      sort_order: 1,
+    }),
+    todo(7, {
+      text: 'Book hotel',
+      day: 'TUESDAY',
+      actual_date: '2026-12-01',
+      parent_task_id: id(5),
+      sort_order: 0,
+      completed: true,
+    }),
+    // weekly on Mondays since 2026-11-02
+    todo(10, {
+      text: 'Weekly review',
+      day: 'MONDAY',
+      actual_date: '2026-11-02',
+      recurring: true,
+      repeat_frequency: 'weekly',
+      notes: 'Bring numbers',
+    }),
+    todo(11, {
+      text: 'Check inbox zero',
+      day: 'MONDAY',
+      actual_date: '2026-11-03',
+      parent_task_id: id(10),
+    }),
+    // daily since 2026-12-01
+    todo(12, {
+      text: 'Stretch',
+      day: 'TUESDAY',
+      actual_date: '2026-12-01',
+      recurring: true,
+      repeat_frequency: 'daily',
+    }),
+    // someone else's rows
+    { id: id(90), user_id: OTHER, text: 'Not mine', day: 'FRIDAY', actual_date: '2026-12-11' },
+    {
+      id: id(91),
+      user_id: OTHER,
+      text: 'Not my daily',
+      day: 'FRIDAY',
+      actual_date: '2026-12-01',
+      recurring: true,
+      repeat_frequency: 'daily',
+    },
+  ],
+  recurring_completions: [
+    // Stretch done on the 12th, moved away on the 13th
+    { user_id: ME, todo_id: id(12), completion_date: '2026-12-12', skipped: false },
+    { user_id: ME, todo_id: id(12), completion_date: '2026-12-13', skipped: true },
+  ],
+  recurring_subitem_completions: [],
+});
+
+const setup = (options = {}) => {
+  const db = createFakeDb({ seed: seed(), ...options });
+  const ctx = { db, userId: ME, timeZone: 'America/Phoenix', now: () => NOW };
+  return { db, ctx };
+};
+
+const rejects = async (promise, pattern) => {
+  const error = await promise.then(
+    () => null,
+    (e) => e
+  );
+  expect(error).toBeInstanceOf(ToolError);
+  expect(error.message).toMatch(pattern);
+};
+
+describe('list_todos', () => {
+  it('without dates: open one-time to-dos, repeating for 7 days, Task Bank last', async () => {
+    const { ctx } = setup();
+    const result = await listTodos(ctx, {});
+    expect(result.today).toBe('2026-12-11');
+    const titles = result.todos.map((t) => `${t.due_date} ${t.title}`);
+    expect(titles).toEqual([
+      '2026-11-02 Old overdue thing',
+      '2026-12-11 Call the dentist',
+      '2026-12-11 Stretch',
+      // 12th done, 13th moved away
+      '2026-12-14 Weekly review',
+      '2026-12-14 Stretch',
+      '2026-12-15 Plan trip',
+      '2026-12-15 Stretch',
+      '2026-12-16 Stretch',
+      '2026-12-17 Stretch',
+      'null Someday maybe',
+    ]);
+    expect(result.todos.at(-1)).toMatchObject({ in_task_bank: true, due_date: null });
+    expect(result.todos.every((t) => t.status === 'open')).toBe(true);
+    expect(result.total_matching).toBe(10);
+    expect(result.note).toMatch(/2026-12-11 to 2026-12-17/);
+  });
+
+  it('never returns another account’s to-dos', async () => {
+    const { ctx } = setup();
+    const result = await listTodos(ctx, {});
+    expect(JSON.stringify(result)).not.toMatch(/Not mine|Not my daily/);
+  });
+
+  it('returns sub-items in their saved order with their status', async () => {
+    const { ctx } = setup();
+    const result = await listTodos(ctx, { from: '2026-12-15', to: '2026-12-15' });
+    const trip = result.todos.find((t) => t.title === 'Plan trip');
+    expect(trip).toMatchObject({
+      id: id(5),
+      due_date: '2026-12-15',
+      notes: 'Ask about the dentist too',
+      url: 'https://example.com/trip',
+    });
+    expect(trip.sub_items).toEqual([
+      { id: id(7), title: 'Book hotel', status: 'completed' },
+      { id: id(6), title: 'Book flights', status: 'open' },
+    ]);
+  });
+
+  it('gives each day of a repeating to-do its own id and sub-item state', async () => {
+    const { ctx, db } = setup();
+    db.tables.recurring_subitem_completions.push({
+      id: 'x',
+      user_id: ME,
+      subitem_id: id(11),
+      parent_todo_id: id(10),
+      completion_date: '2026-12-14',
+    });
+    const result = await listTodos(ctx, { from: '2026-12-14', to: '2026-12-21' });
+    const reviews = result.todos.filter((t) => t.title === 'Weekly review');
+    expect(reviews.map((t) => t.id)).toEqual([`${id(10)}_2026-12-14`, `${id(10)}_2026-12-21`]);
+    expect(reviews[0]).toMatchObject({ repeats: 'weekly', notes: 'Bring numbers' });
+    expect(reviews[0].sub_items).toEqual([
+      { id: `${id(11)}_2026-12-14`, title: 'Check inbox zero', status: 'completed' },
+    ]);
+    expect(reviews[1].sub_items[0]).toMatchObject({
+      id: `${id(11)}_2026-12-21`,
+      status: 'open',
+    });
+  });
+
+  it('a date range leaves out the Task Bank and other days', async () => {
+    const { ctx } = setup();
+    const result = await listTodos(ctx, { from: '2026-12-11', to: '2026-12-11' });
+    expect(result.todos.map((t) => t.title)).toEqual(['Call the dentist', 'Stretch']);
+    expect(result).toMatchObject({ from: '2026-12-11', to: '2026-12-11' });
+    expect(result.note).toBeUndefined();
+  });
+
+  it('`from` alone covers that day and the six after; `to` alone starts today', async () => {
+    const { ctx } = setup();
+    expect(await listTodos(ctx, { from: '2026-12-20' })).toMatchObject({
+      from: '2026-12-20',
+      to: '2026-12-26',
+    });
+    expect(await listTodos(ctx, { to: '2026-12-12' })).toMatchObject({
+      from: '2026-12-11',
+      to: '2026-12-12',
+    });
+  });
+
+  it('search matches title, notes and sub-item titles, ignoring case', async () => {
+    const { ctx } = setup();
+    const byTitle = await listTodos(ctx, { search: 'DENTIST' });
+    expect(byTitle.todos.map((t) => t.title)).toEqual(['Call the dentist', 'Plan trip']);
+    const bySub = await listTodos(ctx, { search: 'flights' });
+    expect(bySub.todos.map((t) => t.title)).toEqual(['Plan trip']);
+    const none = await listTodos(ctx, { search: 'zzz' });
+    expect(none).toMatchObject({ total_matching: 0, todos: [] });
+  });
+
+  it('caps the answer and says so', async () => {
+    const { ctx } = setup();
+    const result = await listTodos(ctx, { limit: 3 });
+    expect(result).toMatchObject({ total_matching: 10, returned: 3, truncated: true });
+    expect(result.todos).toHaveLength(3);
+  });
+
+  it('reads past the database page size', async () => {
+    const { ctx, db } = setup();
+    for (let i = 0; i < 1500; i++) {
+      db.tables.todos.push({
+        id: `bbbbbbbb-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        user_id: ME,
+        text: `Bulk ${i}`,
+        day: 'FRIDAY',
+        actual_date: '2026-12-18',
+        completed: false,
+        recurring: false,
+        parent_task_id: null,
+      });
+    }
+    const result = await listTodos(ctx, { from: '2026-12-18', to: '2026-12-18', limit: 300 });
+    // 1500 one-time + Stretch
+    expect(result.total_matching).toBe(1501);
+  });
+
+  it('uses the owner’s time zone for today', async () => {
+    const { ctx } = setup();
+    // 8pm on the 11th in Phoenix is already the 12th in UTC
+    const result = await listTodos({ ...ctx, now: () => new Date('2026-12-12T03:00:00.000Z') }, {});
+    expect(result.today).toBe('2026-12-11');
+  });
+
+  it('rejects bad input with a clear message', async () => {
+    const { ctx } = setup();
+    await rejects(listTodos(ctx, { from: '12/15/2026' }), /YYYY-MM-DD/);
+    await rejects(listTodos(ctx, { from: '2026-02-30' }), /real date/);
+    await rejects(listTodos(ctx, { from: '2026-12-20', to: '2026-12-01' }), /after/);
+    await rejects(listTodos(ctx, { from: '2026-01-01', to: '2026-12-01' }), /too long/);
+    await rejects(listTodos(ctx, { to: '2026-12-01' }), /after/);
+    await rejects(listTodos(ctx, { limit: 0 }), /limit/);
+    await rejects(listTodos(ctx, { limit: 1000 }), /limit/);
+    await rejects(listTodos(ctx, { search: 'x'.repeat(101) }), /too long/);
+    await rejects(listTodos(ctx, { delete_all: true }), /Unknown field/);
+  });
+
+  it('reports a database failure instead of an empty list', async () => {
+    const { ctx, db } = setup();
+    db.failNext('recurring_completions', 'select');
+    await rejects(listTodos(ctx, {}), /Could not load completed days/);
+  });
+});
+
+describe('add_todo', () => {
+  it('writes the same row the app writes for a dated to-do', async () => {
+    const { ctx, db } = setup();
+    const result = await addTodo(ctx, { title: '  Buy stamps  ', due_date: '2026-12-15' });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'insert',
+        rows: [
+          {
+            user_id: ME,
+            text: 'Buy stamps',
+            day: 'TUESDAY',
+            actual_date: '2026-12-15T12:00:00.000Z',
+            completed: false,
+          },
+        ],
+      },
+    ]);
+    expect(result).toMatchObject({ title: 'Buy stamps', due_date: '2026-12-15', status: 'open' });
+    expect(result.id).toBeTruthy();
+    const listed = await listTodos(ctx, { search: 'stamps' });
+    expect(listed.todos[0].id).toBe(result.id);
+  });
+
+  it('without a date it goes to the Task Bank', async () => {
+    const { ctx, db } = setup();
+    const result = await addTodo(ctx, { title: 'Learn piano', notes: 'Ask Sam for a teacher' });
+    expect(db.writes[0].rows[0]).toEqual({
+      user_id: ME,
+      text: 'Learn piano',
+      day: 'TASK_BANK',
+      actual_date: '2026-12-10T12:00:00.000Z',
+      completed: false,
+      notes: 'Ask Sam for a teacher',
+    });
+    expect(result).toMatchObject({ due_date: null, in_task_bank: true });
+  });
+
+  it('checks the title, notes and date', async () => {
+    const { ctx, db } = setup();
+    await rejects(addTodo(ctx, {}), /"title" is required/);
+    await rejects(addTodo(ctx, { title: '   ' }), /cannot be empty/);
+    await rejects(addTodo(ctx, { title: 'x'.repeat(501) }), /limit is 500/);
+    await rejects(addTodo(ctx, { title: 'ok', notes: 'n'.repeat(2001) }), /limit is 2000/);
+    await rejects(addTodo(ctx, { title: 'ok', notes: 5 }), /"notes" must be text/);
+    await rejects(addTodo(ctx, { title: 'ok', due_date: 'tomorrow' }), /YYYY-MM-DD/);
+    await rejects(addTodo(ctx, { title: 'ok', user_id: OTHER }), /Unknown field/);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('accepts a title of exactly 500 characters', async () => {
+    const { ctx } = setup();
+    const result = await addTodo(ctx, { title: 'x'.repeat(500) });
+    expect(result.title).toHaveLength(500);
+  });
+});
+
+describe('complete_todo', () => {
+  it('completes a one-time to-do the way the app does', async () => {
+    const { ctx, db } = setup();
+    const result = await completeTodo(ctx, { id: id(1) });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'update',
+        values: { completed: true, completed_at: NOW.toISOString() },
+        ids: [id(1)],
+      },
+    ]);
+    expect(result).toMatchObject({ id: id(1), kind: 'to-do', status: 'completed' });
+    expect(result.already_completed).toBeUndefined();
+  });
+
+  it('does nothing when it is already complete', async () => {
+    const { ctx, db } = setup();
+    const result = await completeTodo(ctx, { id: id(3) });
+    expect(result).toMatchObject({ status: 'completed', already_completed: true });
+    expect(db.writes).toEqual([]);
+  });
+
+  it('completes a sub-item', async () => {
+    const { ctx, db } = setup();
+    const result = await completeTodo(ctx, { id: id(6) });
+    expect(db.writes[0]).toMatchObject({ table: 'todos', op: 'update', ids: [id(6)] });
+    expect(result).toMatchObject({ kind: 'sub-item', parent_title: 'Plan trip' });
+  });
+
+  it('completes one day of a repeating to-do with a row for that day', async () => {
+    const { ctx, db } = setup();
+    const result = await completeTodo(ctx, { id: `${id(10)}_2026-12-14` });
+    expect(db.writes).toEqual([
+      {
+        table: 'recurring_completions',
+        op: 'upsert',
+        onConflict: 'todo_id,completion_date',
+        rows: [
+          {
+            user_id: ME,
+            todo_id: id(10),
+            completion_date: '2026-12-14',
+            completed_at: NOW.toISOString(),
+            skipped: false,
+          },
+        ],
+      },
+    ]);
+    expect(result).toMatchObject({ id: `${id(10)}_2026-12-14`, day: '2026-12-14' });
+    // the repeating to-do itself is untouched, and the next week is still open
+    expect(db.tables.todos.find((t) => t.id === id(10)).completed).toBe(false);
+    const next = await listTodos(ctx, { from: '2026-12-14', to: '2026-12-21', search: 'review' });
+    expect(next.todos.map((t) => t.due_date)).toEqual(['2026-12-21']);
+  });
+
+  it('completes a sub-item of a repeating to-do for one day only', async () => {
+    const { ctx, db } = setup();
+    await completeTodo(ctx, { id: `${id(11)}_2026-12-14` });
+    expect(db.writes).toEqual([
+      {
+        table: 'recurring_subitem_completions',
+        op: 'upsert',
+        onConflict: 'subitem_id,completion_date',
+        rows: [
+          {
+            user_id: ME,
+            subitem_id: id(11),
+            parent_todo_id: id(10),
+            completion_date: '2026-12-14',
+            completed_at: NOW.toISOString(),
+          },
+        ],
+      },
+    ]);
+    const again = await completeTodo(ctx, { id: `${id(11)}_2026-12-14` });
+    expect(again.already_completed).toBe(true);
+    expect(db.writes).toHaveLength(1);
+  });
+
+  it('asks for the day when a repeating to-do or its sub-item has none', async () => {
+    const { ctx, db } = setup();
+    await rejects(completeTodo(ctx, { id: id(10) }), /ends in _YYYY-MM-DD/);
+    await rejects(completeTodo(ctx, { id: id(11) }), /ends in _YYYY-MM-DD/);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('refuses days the to-do does not fall on, was moved from, or already has done', async () => {
+    const { ctx, db } = setup();
+    await rejects(completeTodo(ctx, { id: `${id(10)}_2026-12-15` }), /does not fall on/);
+    await rejects(completeTodo(ctx, { id: `${id(12)}_2026-12-13` }), /already moved/);
+    const done = await completeTodo(ctx, { id: `${id(12)}_2026-12-12` });
+    expect(done.already_completed).toBe(true);
+    await rejects(completeTodo(ctx, { id: `${id(1)}_2026-12-11` }), /does not repeat/);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('reports ids that do not exist, are malformed, or belong to someone else', async () => {
+    const { ctx, db } = setup();
+    await rejects(completeTodo(ctx, { id: id(999) }), /No to-do found with id/);
+    await rejects(completeTodo(ctx, { id: id(90) }), /No to-do found with id/);
+    await rejects(completeTodo(ctx, { id: 'abc' }), /not a valid id/);
+    await rejects(completeTodo(ctx, { id: `${id(1)}_2026-13-01` }), /not a valid id/);
+    await rejects(completeTodo(ctx, { id: `${id(1)},${id(2)}` }), /not a valid id/);
+    await rejects(completeTodo(ctx, {}), /"id" is required/);
+    expect(db.writes).toEqual([]);
+    expect(db.tables.todos.find((t) => t.id === id(90)).completed).toBe(false);
+  });
+
+  it('reports a failed save', async () => {
+    const { ctx, db } = setup();
+    db.failNext('todos', 'update', 'connection reset');
+    await rejects(completeTodo(ctx, { id: id(1) }), /Could not mark it complete: connection reset/);
+  });
+});
+
+describe('add_subtask', () => {
+  it('adds a sub-item the way the app does', async () => {
+    const { ctx, db } = setup();
+    const result = await addSubtask(ctx, { todo_id: id(1), title: ' Find insurance card ' });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'insert',
+        rows: [
+          {
+            user_id: ME,
+            text: 'Find insurance card',
+            day: 'FRIDAY',
+            actual_date: NOW.toISOString(),
+            completed: false,
+            parent_task_id: id(1),
+          },
+        ],
+      },
+    ]);
+    expect(result).toMatchObject({ title: 'Find insurance card', parent_id: id(1) });
+    const listed = await listTodos(ctx, { search: 'insurance' });
+    expect(listed.todos[0].sub_items).toEqual([
+      { id: result.id, title: 'Find insurance card', status: 'open' },
+    ]);
+  });
+
+  it('under one day of a repeating to-do it joins the series', async () => {
+    const { ctx, db } = setup();
+    const result = await addSubtask(ctx, {
+      todo_id: `${id(10)}_2026-12-14`,
+      title: 'Print agenda',
+    });
+    expect(db.writes[0].rows[0]).toMatchObject({ day: 'MONDAY', parent_task_id: id(10) });
+    expect(result.id).toMatch(/_2026-12-14$/);
+    expect(result.note).toMatch(/every day/);
+  });
+
+  it('refuses sub-items of sub-items, unknown ids and bad titles', async () => {
+    const { ctx, db } = setup();
+    await rejects(addSubtask(ctx, { todo_id: id(6), title: 'x' }), /cannot have their own/);
+    await rejects(addSubtask(ctx, { todo_id: id(999), title: 'x' }), /No to-do found/);
+    await rejects(addSubtask(ctx, { todo_id: id(90), title: 'x' }), /No to-do found/);
+    await rejects(addSubtask(ctx, { todo_id: id(1), title: '' }), /cannot be empty/);
+    await rejects(addSubtask(ctx, { todo_id: id(1), title: 'x'.repeat(501) }), /limit is 500/);
+    expect(db.writes).toEqual([]);
+  });
+});
+
+describe('change_date', () => {
+  it('moves a one-time to-do the way the app does', async () => {
+    const { ctx, db } = setup();
+    const result = await changeDate(ctx, { id: id(1), due_date: '2026-12-19' });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'update',
+        values: { day: 'SATURDAY', actual_date: '2026-12-19T12:00:00.000Z' },
+        ids: [id(1)],
+      },
+    ]);
+    expect(result).toMatchObject({ id: id(1), due_date: '2026-12-19', moved_from: '2026-12-11' });
+  });
+
+  it('gives a Task Bank to-do a day', async () => {
+    const { ctx, db } = setup();
+    const result = await changeDate(ctx, { id: id(4), due_date: '2026-12-14' });
+    expect(db.writes[0].values).toEqual({ day: 'MONDAY', actual_date: '2026-12-14T12:00:00.000Z' });
+    expect(result).toMatchObject({ moved_from: null, moved_out_of_task_bank: true });
+  });
+
+  it('moves one day of a repeating to-do: a one-time copy, the old day hidden', async () => {
+    const { ctx, db } = setup();
+    const result = await changeDate(ctx, { id: `${id(10)}_2026-12-14`, due_date: '2026-12-16' });
+    const newId = result.id;
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'insert',
+        rows: [
+          {
+            user_id: ME,
+            text: 'Weekly review',
+            day: 'WEDNESDAY',
+            actual_date: '2026-12-16T12:00:00.000Z',
+            completed: false,
+            recurring: false,
+            url: null,
+            notes: 'Bring numbers',
+          },
+        ],
+      },
+      {
+        table: 'recurring_completions',
+        op: 'upsert',
+        onConflict: 'todo_id,completion_date',
+        rows: [
+          {
+            user_id: ME,
+            todo_id: id(10),
+            completion_date: '2026-12-14',
+            completed_at: NOW.toISOString(),
+            skipped: true,
+          },
+        ],
+      },
+      {
+        table: 'todos',
+        op: 'insert',
+        rows: [
+          {
+            user_id: ME,
+            text: 'Check inbox zero',
+            day: 'WEDNESDAY',
+            actual_date: '2026-12-16T12:00:00.000Z',
+            completed: false,
+            parent_task_id: newId,
+          },
+        ],
+      },
+    ]);
+    expect(result).toMatchObject({
+      due_date: '2026-12-16',
+      moved_from: '2026-12-14',
+      replaced_id: `${id(10)}_2026-12-14`,
+      sub_items_copied: 1,
+    });
+    const week = await listTodos(ctx, { from: '2026-12-14', to: '2026-12-21', search: 'review' });
+    expect(week.todos.map((t) => `${t.due_date} ${t.id}`)).toEqual([
+      `2026-12-16 ${newId}`,
+      `2026-12-21 ${id(10)}_2026-12-21`,
+    ]);
+  });
+
+  it('leaves a repeating day alone when the date is the same', async () => {
+    const { ctx, db } = setup();
+    const result = await changeDate(ctx, { id: `${id(10)}_2026-12-14`, due_date: '2026-12-14' });
+    expect(result.unchanged).toBe(true);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('refuses sub-items, done or moved days, and bad input', async () => {
+    const { ctx, db } = setup();
+    await rejects(changeDate(ctx, { id: id(6), due_date: '2026-12-19' }), /no date of its own/);
+    await rejects(changeDate(ctx, { id: id(10), due_date: '2026-12-19' }), /ends in _YYYY-MM-DD/);
+    await rejects(
+      changeDate(ctx, { id: `${id(12)}_2026-12-12`, due_date: '2026-12-19' }),
+      /already completed/
+    );
+    await rejects(
+      changeDate(ctx, { id: `${id(12)}_2026-12-13`, due_date: '2026-12-19' }),
+      /already moved/
+    );
+    await rejects(changeDate(ctx, { id: id(1) }), /"due_date" is required/);
+    await rejects(changeDate(ctx, { id: id(1), due_date: '2026-12-32' }), /real date/);
+    await rejects(changeDate(ctx, { id: id(90), due_date: '2026-12-19' }), /No to-do found/);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('says so when the old day could not be hidden', async () => {
+    const { ctx, db } = setup();
+    db.failNext('recurring_completions', 'upsert', 'timeout');
+    await rejects(
+      changeDate(ctx, { id: `${id(10)}_2026-12-14`, due_date: '2026-12-16' }),
+      /A copy was made on 2026-12-16 .* shows on both days/
+    );
+  });
+});
+
+describe('create_calendar_invite', () => {
+  const read = (link) => Object.fromEntries(new URL(link).searchParams);
+
+  it('builds the app’s calendar link with a time and guests', async () => {
+    const { ctx, db } = setup();
+    const result = await createCalendarInvite(ctx, {
+      todo_id: id(5),
+      start: '2026-12-15T14:00',
+      end: '2026-12-15T15:30',
+      guests: ['sam@example.com', ' Pat@Example.com ', 'SAM@example.com'],
+    });
+    expect(result.event_link).toMatch(/^https:\/\/calendar\.google\.com\/calendar\/render\?/);
+    expect(read(result.event_link)).toEqual({
+      action: 'TEMPLATE',
+      text: 'Plan trip',
+      dates: '20261215T140000/20261215T153000',
+      details:
+        'Ask about the dentist too\n\nLink: https://example.com/trip\n\nSub-tasks:\n✓ Book hotel\n○ Book flights\n',
+      ctz: 'America/Phoenix',
+      add: 'sam@example.com,Pat@Example.com',
+    });
+    expect(result).toMatchObject({
+      title: 'Plan trip',
+      time_zone: 'America/Phoenix',
+      guests: ['sam@example.com', 'Pat@Example.com'],
+    });
+    expect(result.next_step).toMatch(/pressing Save/);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('turns a time with an offset into UTC', async () => {
+    const { ctx } = setup();
+    const result = await createCalendarInvite(ctx, {
+      todo_id: id(1),
+      start: '2026-12-15T14:00:00-07:00',
+      end: '2026-12-15T15:00:00-07:00',
+    });
+    const params = read(result.event_link);
+    expect(params.dates).toBe('20261215T210000Z/20261215T220000Z');
+    expect(params.ctz).toBeUndefined();
+    expect(params.add).toBeUndefined();
+    expect(result.time_zone).toBeUndefined();
+  });
+
+  it('a repeating to-do makes a repeating event', async () => {
+    const { ctx } = setup();
+    const result = await createCalendarInvite(ctx, {
+      todo_id: `${id(10)}_2026-12-14`,
+      start: '2026-12-14T09:00',
+      end: '2026-12-14T09:30',
+    });
+    expect(read(result.event_link).recur).toBe('RRULE:FREQ=WEEKLY;UNTIL=20271214T235959Z');
+    expect(result.repeats).toBe('weekly');
+  });
+
+  it('checks times, guests and the id', async () => {
+    const { ctx } = setup();
+    const ok = { todo_id: id(1), start: '2026-12-15T14:00', end: '2026-12-15T15:00' };
+    await rejects(createCalendarInvite(ctx, { ...ok, start: 'tomorrow 2pm' }), /"start"/);
+    await rejects(createCalendarInvite(ctx, { ...ok, end: undefined }), /"end"/);
+    await rejects(createCalendarInvite(ctx, { ...ok, end: '2026-12-15T13:00' }), /after "start"/);
+    await rejects(createCalendarInvite(ctx, { ...ok, end: '2026-12-15T15:00Z' }), /same way/);
+    await rejects(createCalendarInvite(ctx, { ...ok, end: '2027-03-01T15:00' }), /too long/);
+    await rejects(createCalendarInvite(ctx, { ...ok, start: '2026-02-30T10:00' }), /"start"/);
+    await rejects(
+      createCalendarInvite(ctx, { ...ok, guests: ['not-an-email'] }),
+      /not a valid email/
+    );
+    await rejects(
+      createCalendarInvite(ctx, { ...ok, guests: ['a@b.co, c@d.co'] }),
+      /not a valid email/
+    );
+    await rejects(
+      createCalendarInvite(ctx, { ...ok, guests: 'sam@example.com' }),
+      /must be a list/
+    );
+    await rejects(
+      createCalendarInvite(ctx, { ...ok, guests: Array(21).fill('a@b.co') }),
+      /Too many guests/
+    );
+    await rejects(createCalendarInvite(ctx, { ...ok, todo_id: id(6) }), /sub-item/);
+    await rejects(createCalendarInvite(ctx, { ...ok, todo_id: id(999) }), /No to-do found/);
+    await rejects(createCalendarInvite(ctx, { ...ok, todo_id: id(90) }), /No to-do found/);
+  });
+});
+
+describe('the database’s own row rules', () => {
+  it('the tools work when signed in as the owner', async () => {
+    const { ctx, db } = setup({ signedInAs: ME });
+    await addTodo(ctx, { title: 'Signed-in add', due_date: '2026-12-15' });
+    await completeTodo(ctx, { id: `${id(10)}_2026-12-14` });
+    await changeDate(ctx, { id: `${id(12)}_2026-12-11`, due_date: '2026-12-20' });
+    expect(db.writes).toHaveLength(4);
+  });
+});

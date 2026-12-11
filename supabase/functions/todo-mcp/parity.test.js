@@ -1,0 +1,215 @@
+// The Edge Function cannot import the app's files, so lib/ carries its own
+// copy of the date, repeat and calendar rules. These tests run both copies
+// side by side: if the app's rules change and the copy does not, they fail.
+
+import { describe, it, expect } from 'vitest';
+import {
+  DAY_NAMES as APP_DAY_NAMES,
+  getISOStringForLocalDate,
+  getLocalDateString,
+  shouldShowOnDate,
+} from '../../../src/lib/dates';
+import { parseCustomFrequency as appParseCustomFrequency } from '../../../src/lib/frequency';
+import { createGoogleCalendarUrl } from '../../../src/lib/calendar';
+import {
+  MAX_TASK_LENGTH as APP_MAX_TASK,
+  MAX_NOTES_LENGTH as APP_MAX_NOTES,
+} from '../../../src/lib/constants';
+import {
+  DAY_NAMES,
+  actualDateValue,
+  addDays,
+  dayNameOf,
+  occursOn,
+  parseCustomFrequency,
+} from './lib/dates.ts';
+import { buildCalendarLink, buildDescription, parseEventTime } from './lib/calendar.ts';
+import { MAX_NOTES_LENGTH, MAX_TASK_LENGTH } from './tools.ts';
+
+const FREQUENCIES = [
+  'daily',
+  'every-other-day',
+  'weekdays',
+  'weekly',
+  'bi-weekly',
+  'monthly',
+  'first-of-month',
+  'every:1:days',
+  'every:3:days',
+  'every:120:days',
+  'every:1:weeks',
+  'every:4:weeks',
+  'every:1:months',
+  'every:3:months',
+  'every:1:years',
+  'every:2:years',
+  'days:MO,WE,FR',
+  'days:SA,SU',
+  'days:TU',
+  // not valid: never shows
+  'every:0:days',
+  'every:999:days',
+  'every:25:months',
+  'every:2:fortnights',
+  'days:XX',
+  'days:',
+  'nonsense',
+  '',
+  null,
+];
+
+// Starts that stress month ends, leap days and year ends
+const STARTS = ['2026-11-02', '2024-01-31', '2024-02-29', '2025-12-31', '2026-03-08'];
+
+const localDate = (dateString) => {
+  const [y, m, d] = dateString.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
+describe('date rules match the app', () => {
+  it('same day names, limits and stored date format', () => {
+    expect(DAY_NAMES).toEqual(APP_DAY_NAMES);
+    expect(MAX_TASK_LENGTH).toBe(APP_MAX_TASK);
+    expect(MAX_NOTES_LENGTH).toBe(APP_MAX_NOTES);
+    for (let i = 0; i < 800; i++) {
+      const day = addDays('2025-12-20', i);
+      const local = localDate(day);
+      expect(getLocalDateString(local)).toBe(day);
+      expect(actualDateValue(day)).toBe(getISOStringForLocalDate(local));
+      expect(dayNameOf(day)).toBe(APP_DAY_NAMES[local.getDay()]);
+    }
+  });
+
+  it('parses custom repeats the same way', () => {
+    for (const frequency of FREQUENCIES) {
+      expect(parseCustomFrequency(frequency)).toEqual(appParseCustomFrequency(frequency));
+    }
+  });
+
+  it('a repeating to-do falls on the same days', () => {
+    let compared = 0;
+    for (const start of STARTS) {
+      for (const frequency of FREQUENCIES) {
+        const task = { recurring: true, repeat_frequency: frequency, actual_date: start };
+        const mine = [];
+        const theirs = [];
+        // from a week before the start to about three years after
+        for (let i = -7; i < 1100; i++) {
+          const day = addDays(start, i);
+          if (occursOn(task, day)) mine.push(day);
+          if (shouldShowOnDate(task, localDate(day))) theirs.push(day);
+          compared++;
+        }
+        expect(mine, `${frequency} from ${start}`).toEqual(theirs);
+      }
+    }
+    expect(compared).toBeGreaterThan(100000);
+  });
+
+  it('a to-do that does not repeat never falls on a day', () => {
+    const task = { recurring: false, repeat_frequency: 'daily', actual_date: '2026-12-01' };
+    expect(occursOn(task, '2026-12-01')).toBe(shouldShowOnDate(task, localDate('2026-12-01')));
+    expect(occursOn(task, '2026-12-01')).toBe(false);
+  });
+});
+
+describe('calendar link matches the app', () => {
+  const tasks = [
+    { text: 'Plain' },
+    { text: 'With notes', notes: 'Line one\nLine two' },
+    { text: 'With link', url: 'https://example.com/a?b=c&d=e' },
+    {
+      text: 'Everything & more',
+      notes: 'Notes',
+      url: 'https://example.com',
+      subItems: [
+        { text: 'Done one', completed: true },
+        { text: 'Open one', completed: false },
+      ],
+    },
+    ...FREQUENCIES.filter(Boolean).map((frequency) => ({
+      text: `Repeats ${frequency}`,
+      recurring: true,
+      repeatFrequency: frequency,
+    })),
+  ];
+
+  it('same title, description and repeat rule', () => {
+    for (const task of tasks) {
+      const app = new URL(createGoogleCalendarUrl(task, new Date(2026, 11, 15))).searchParams;
+      const mine = new URL(
+        buildCalendarLink({
+          task,
+          start: parseEventTime('2026-12-15T14:00'),
+          end: parseEventTime('2026-12-15T15:00'),
+          guests: [],
+          timeZone: 'America/Phoenix',
+        }).url
+      ).searchParams;
+
+      expect(mine.get('action')).toBe(app.get('action'));
+      expect(mine.get('text')).toBe(app.get('text'));
+      expect(mine.get('details')).toBe(app.get('details'));
+      expect(buildDescription(task)).toBe(app.get('details'));
+      // The app's all-day event ends its rule on a date; a timed event has to
+      // end on a date and time. Same day either way.
+      const appRule = app.get('recur');
+      const myRule = mine.get('recur');
+      if (appRule === null) {
+        expect(myRule, task.text).toBeNull();
+      } else {
+        expect(appRule, task.text).toMatch(/UNTIL=20271215$/);
+        expect(myRule, task.text).toBe(`${appRule}T235959Z`);
+      }
+    }
+  });
+});
+
+describe('event times', () => {
+  it('reads wall-clock and offset times', () => {
+    expect(parseEventTime('2026-12-15T14:00')).toMatchObject({
+      kind: 'local',
+      stamp: '20261215T140000',
+      day: '20261215',
+    });
+    expect(parseEventTime('2026-12-15T23:30:00-07:00')).toMatchObject({
+      kind: 'utc',
+      stamp: '20261216T063000Z',
+      day: '20261216',
+    });
+    expect(parseEventTime('2026-12-15T14:00:00.000Z').stamp).toBe('20261215T140000Z');
+    expect(parseEventTime('2026-12-15T14:00+0530').stamp).toBe('20261215T083000Z');
+  });
+
+  it('refuses anything that is not a real date and time', () => {
+    for (const bad of [
+      '',
+      null,
+      42,
+      '2026-12-15',
+      '14:00',
+      '2026-12-15 14:00',
+      '2026-13-01T10:00',
+      '2026-02-29T10:00',
+      '2026-12-15T24:00',
+      '2026-12-15T10:60',
+      '2026-12-15T10:00+25:00',
+      '1999-12-15T10:00',
+      '2026-12-15T10:00; DROP',
+    ]) {
+      expect(parseEventTime(bad), String(bad)).toBeNull();
+    }
+  });
+
+  it('shortens a very long description instead of returning a huge link', () => {
+    const { url } = buildCalendarLink({
+      task: { text: 'Long', notes: 'word '.repeat(4000) },
+      start: parseEventTime('2026-12-15T14:00'),
+      end: parseEventTime('2026-12-15T15:00'),
+      guests: [],
+      timeZone: 'America/Phoenix',
+    });
+    expect(url.length).toBeLessThanOrEqual(6000);
+    expect(new URL(url).searchParams.get('details')).toMatch(/…$/);
+  });
+});
