@@ -4,6 +4,7 @@ import {
   CONSENT_MAX_AGE_MS,
   clearConsentRequest,
   hostOf,
+  needsAccountCheck,
   readConsentRequest,
   saveConsentRequest,
 } from './oauthConsent';
@@ -95,6 +96,26 @@ describe('clearConsentRequest', () => {
     saveConsentRequest('abc', storage, NOW);
     clearConsentRequest(storage);
     expect(readConsentRequest('', storage, NOW)).toBeNull();
+  });
+});
+
+describe('needsAccountCheck', () => {
+  it('asks which account when the visitor comes straight from the app', () => {
+    expect(needsAccountCheck('?authorization_id=abc123')).toBe(true);
+    expect(needsAccountCheck('?x=1&authorization_id=abc_DEF-9.~')).toBe(true);
+  });
+
+  it('does not ask again after the round trip through Google sign-in', () => {
+    // Back on the front page: the id is in the tab's storage, not the address
+    expect(needsAccountCheck('')).toBe(false);
+    expect(needsAccountCheck(undefined)).toBe(false);
+    expect(needsAccountCheck('?code=xyz')).toBe(false);
+  });
+
+  it('ignores an id that could not be a real one', () => {
+    expect(needsAccountCheck('?authorization_id=')).toBe(false);
+    expect(needsAccountCheck('?authorization_id=a%20b')).toBe(false);
+    expect(needsAccountCheck(`?authorization_id=${'a'.repeat(201)}`)).toBe(false);
   });
 });
 

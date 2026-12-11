@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { logError } from '../lib/log';
-import { clearConsentRequest, hostOf, saveConsentRequest } from '../lib/oauthConsent';
+import {
+  clearConsentRequest,
+  hostOf,
+  needsAccountCheck,
+  saveConsentRequest,
+} from '../lib/oauthConsent';
 
 // Sends the visitor back to the app that asked. False when it gave no usable
 // address to go back to.
@@ -17,21 +22,23 @@ const NO_WAY_BACK = 'The app did not say where to send you back to. You can clos
 // Shown instead of the app when an outside app (for example Claude's to-do
 // connector) asks to connect to this account. The visitor signs in if needed,
 // sees which app is asking and which account it would get, and allows it or not.
+//
+// Someone already signed in is first asked whether this is the account to
+// connect. Reading the request is what answers it for an app the account has
+// allowed before, so without that question a second tabs.day account could
+// never be chosen: the app was sent straight back, connected to whichever
+// account the browser was in (seen 2026-12-11).
 export default function OAuthConsent({ authorizationId }) {
-  // 'loading' | 'signed-out' | 'ready' | 'working' | 'error'
+  // 'loading' | 'signed-out' | 'confirm' | 'ready' | 'working' | 'error'
   const [status, setStatus] = useState('loading');
   const [details, setDetails] = useState(null);
+  const [account, setAccount] = useState('');
   const [message, setMessage] = useState('');
 
-  const load = useCallback(async () => {
+  // Reads the request as the signed-in account. For an app this account has
+  // allowed before, this is also what sends the visitor back, connected.
+  const proceed = useCallback(async () => {
     try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (!session) {
-        setStatus('signed-out');
-        return;
-      }
       const { data, error } = await supabase.auth.oauth.getAuthorizationDetails(authorizationId);
       if (error) throw error;
       if (!('authorization_id' in data)) {
@@ -53,6 +60,34 @@ export default function OAuthConsent({ authorizationId }) {
       setStatus('error');
     }
   }, [authorizationId]);
+
+  const load = useCallback(async () => {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session) {
+        setStatus('signed-out');
+        return;
+      }
+      if (needsAccountCheck(window.location.search)) {
+        setAccount(session.user?.email || 'this account');
+        setStatus('confirm');
+        return;
+      }
+    } catch (error) {
+      logError('Error reading the sign-in:', error);
+      setStatus('signed-out');
+      return;
+    }
+    // Back from Google's sign-in: the account was picked a moment ago
+    await proceed();
+  }, [proceed]);
+
+  const continueAsAccount = async () => {
+    setStatus('working');
+    await proceed();
+  };
 
   useEffect(() => {
     // Loads the request once the page knows who is signed in
@@ -130,6 +165,39 @@ export default function OAuthConsent({ authorizationId }) {
               <img src="https://www.google.com/favicon.ico" alt="Google" className="w-5 h-5 mr-3" />
               <span className="text-gray-600 font-medium">Continue with Google</span>
             </button>
+          </>
+        )}
+
+        {(status === 'confirm' || (status === 'working' && !details)) && (
+          <>
+            <p className="text-center text-gray-800 text-lg font-semibold mb-4">
+              Connect this account?
+            </p>
+            <div className="text-sm text-gray-600 space-y-3 mb-6">
+              <p>
+                An app is asking to connect to tabs.day. You are signed in as{' '}
+                <span className="font-medium text-gray-800 break-all">{account}</span>.
+              </p>
+              <p>
+                The app gets this account&apos;s to-dos. If you meant another account, switch first.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <button
+                onClick={continueAsAccount}
+                disabled={status === 'working'}
+                className="w-full px-6 py-3 bg-gray-800 text-white font-medium rounded-lg hover:bg-gray-700 transition-colors disabled:opacity-50"
+              >
+                Continue with this account
+              </button>
+              <button
+                onClick={switchAccount}
+                disabled={status === 'working'}
+                className="w-full px-6 py-3 bg-white border border-gray-300 text-gray-700 font-medium rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50"
+              >
+                Use a different account
+              </button>
+            </div>
           </>
         )}
 

@@ -34,6 +34,15 @@ export const readConsentRequest = (search, storage, now = Date.now()) => {
   return null;
 };
 
+// True when the visitor arrived straight from the outside app, already signed
+// in here from some earlier visit. They have not picked an account for this
+// request, and with more than one tabs.day account (work and personal) the
+// one this browser happens to be signed in to may be the wrong one, so the
+// page asks before going on. False after the round trip through Google's
+// sign-in, where they have just picked the account.
+export const needsAccountCheck = (search) =>
+  isAuthorizationId(new URLSearchParams(search || '').get('authorization_id'));
+
 // Remember the request while the visitor signs in.
 export const saveConsentRequest = (id, storage, now = Date.now()) => {
   try {
