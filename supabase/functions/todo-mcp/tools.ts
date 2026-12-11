@@ -944,7 +944,7 @@ export const listRepeating = async (ctx: ToolContext, rawArgs: unknown) => {
   const total = entries.length;
   return {
     today,
-    note: 'next_date is the next day, today included, that is not yet done. Use next_id to complete or move that day, or in set_repeat to change the schedule.',
+    note: 'next_date is the next day, today included, that is not yet done. Use next_id to complete or move that day, in set_repeat to change the schedule, or in stop_repeat to end it.',
     total_matching: total,
     returned: Math.min(total, limit),
     ...(total > limit ? { truncated: true } : {}),
@@ -1044,6 +1044,111 @@ export const setRepeat = async (ctx: ToolContext, rawArgs: unknown) => {
         : movedStart
           ? `The schedule now starts on ${starts}, as it does in the app. Days before that no longer show; next_days lists the coming open ones.`
           : 'The schedule changed; next_days lists the coming open days.',
+  };
+};
+
+// ---------- stop_repeat ----------
+
+// The app has no "stop repeating" button (its only way to end a series is to
+// delete it), so this has no app code to copy. It turns the repeating to-do
+// into an ordinary one-time to-do on the day named, written the way the app
+// writes any one-time to-do, so the app shows it like one. No row is deleted:
+// the ticks for earlier days stay in the database and come back if the repeat
+// is set again.
+export const stopRepeat = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['id']);
+  const ref = parseItemId(args.id, 'id');
+
+  const row = await loadTodo(ctx, ref.uuid);
+  if (!row) throw notFound(args.id);
+  if (row.parent_task_id) {
+    throw new ToolError(
+      'That id is a sub-item. A sub-item follows the to-do above it; stop the repeat on that to-do.'
+    );
+  }
+  if (!isRepeating(row)) {
+    throw new ToolError(
+      'That to-do does not repeat, so there is nothing to stop. It may already have been stopped; call list_repeating to see what repeats.'
+    );
+  }
+  if (row.person_tag === BIRTHDAY_TAG) {
+    throw new ToolError(
+      "That is a birthday to-do, which the app's People screen keeps on the person's birthday every year. To end it, clear the birthday there instead."
+    );
+  }
+  if (!ref.date) {
+    throw new ToolError(
+      'This to-do repeats, so the id must say which day to keep as a one-time to-do: use an id ending in _YYYY-MM-DD, such as next_id from list_repeating.'
+    );
+  }
+  if (!occursOn(row, ref.date)) throw notOnThatDay(ref.date);
+  const dayRow = await loadCompletion(ctx, row.id, ref.date);
+  if (dayRow?.skipped) throw movedAway(ref.date);
+
+  // The kept day's state moves onto the rows themselves, where a one-time
+  // to-do and its sub-items hold it.
+  const subItems = (await loadSubItems(ctx, [row.id])).sort(bySortOrder);
+  const subDone = new Map<string, string | null>();
+  if (subItems.length > 0) {
+    const { data, error } = await ctx.db
+      .from('recurring_subitem_completions')
+      .select('*')
+      .eq('user_id', ctx.userId)
+      .eq('parent_todo_id', row.id)
+      .eq('completion_date', ref.date);
+    if (error) fail('load the sub-items', error);
+    for (const c of data || []) subDone.set(c.subitem_id, c.completed_at ?? null);
+  }
+
+  const completedAt = dayRow ? (dayRow.completed_at ?? nowOf(ctx).toISOString()) : null;
+  const { data, error } = await ctx.db
+    .from('todos')
+    .update({
+      recurring: false,
+      day: dayNameOf(ref.date),
+      actual_date: actualDateValue(ref.date),
+      completed: !!dayRow,
+      completed_at: completedAt,
+    })
+    .eq('id', row.id)
+    .eq('user_id', ctx.userId)
+    .select('id');
+  if (error) fail('stop the repeat', error);
+  if (!data || data.length === 0) throw notFound(args.id);
+
+  let subItemsFailed = 0;
+  for (const sub of subItems) {
+    const done = subDone.has(sub.id);
+    if (!!sub.completed === done) continue;
+    const { error: subError } = await ctx.db
+      .from('todos')
+      .update({
+        completed: done,
+        completed_at: done ? (subDone.get(sub.id) ?? nowOf(ctx).toISOString()) : null,
+      })
+      .eq('id', sub.id)
+      .eq('user_id', ctx.userId);
+    if (subError) subItemsFailed++;
+  }
+
+  return {
+    id: row.id,
+    title: titleOf(row),
+    due_date: ref.date,
+    status: dayRow ? 'completed' : 'open',
+    stopped_repeat: row.repeat_frequency,
+    replaced_id: formatId(row.id, ref.date),
+    sub_items: subItems.map((sub) => ({
+      id: sub.id,
+      title: titleOf(sub),
+      status: subDone.has(sub.id) ? 'completed' : 'open',
+    })),
+    note: `It no longer repeats. It is now a one-time to-do on ${ref.date}, ${dayRow ? 'completed, as that day was' : 'still open'}, with the id above (no date on the end); its other days no longer show. Setting a repeat on it again with set_repeat brings the series back.`,
+    ...(subItemsFailed > 0
+      ? {
+          warning: `${subItemsFailed} sub-item(s) could not be updated and may show the wrong tick; check them in the app.`,
+        }
+      : {}),
   };
 };
 

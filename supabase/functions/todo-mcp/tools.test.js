@@ -10,6 +10,7 @@ import {
   moveTodos,
   listRepeating,
   setRepeat,
+  stopRepeat,
 } from './tools.ts';
 import { createFakeDb } from './testing/fakeDb.js';
 
@@ -1156,6 +1157,217 @@ describe('set_repeat', () => {
   });
 });
 
+describe('stop_repeat', () => {
+  it('turns the series into a one-time to-do on the day kept', async () => {
+    const { ctx, db } = setup();
+    const result = await stopRepeat(ctx, { id: `${id(10)}_2026-12-14` });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'update',
+        values: {
+          recurring: false,
+          day: 'MONDAY',
+          actual_date: '2026-12-14T12:00:00.000Z',
+          completed: false,
+          completed_at: null,
+        },
+        ids: [id(10)],
+      },
+    ]);
+    expect(result).toMatchObject({
+      id: id(10),
+      title: 'Weekly review',
+      due_date: '2026-12-14',
+      status: 'open',
+      stopped_repeat: 'weekly',
+      replaced_id: `${id(10)}_2026-12-14`,
+      sub_items: [{ id: id(11), title: 'Check inbox zero', status: 'open' }],
+    });
+    expect(result.note).toMatch(/no longer repeats/);
+    expect(result.warning).toBeUndefined();
+
+    // it is gone from the repeating list, and only the kept day is left
+    const repeating = await listRepeating(ctx, {});
+    expect(repeating.repeating.map((t) => t.title)).toEqual(['Stretch']);
+    const listed = await listTodos(ctx, { from: '2026-11-01', to: '2026-12-31', search: 'review' });
+    expect(listed.todos.map((t) => `${t.due_date} ${t.id}`)).toEqual([`2026-12-14 ${id(10)}`]);
+    expect(listed.todos[0].repeats).toBeUndefined();
+    expect(listed.todos[0].sub_items).toEqual([
+      { id: id(11), title: 'Check inbox zero', status: 'open' },
+    ]);
+
+    // and it now behaves like any one-time to-do
+    const done = await completeTodo(ctx, { id: id(10) });
+    expect(done).toMatchObject({ id: id(10), status: 'completed' });
+    const moved = await changeDate(ctx, { id: id(10), due_date: '2026-12-16' });
+    expect(moved).toMatchObject({ id: id(10), due_date: '2026-12-16' });
+  });
+
+  it('a day that was already done stays done, with its sub-item ticks', async () => {
+    const { ctx, db } = setup();
+    db.tables.recurring_completions.push({
+      id: 'c1',
+      user_id: ME,
+      todo_id: id(10),
+      completion_date: '2026-12-07',
+      completed_at: '2026-12-07T16:00:00.000Z',
+      skipped: false,
+    });
+    db.tables.recurring_subitem_completions.push({
+      id: 's1',
+      user_id: ME,
+      subitem_id: id(11),
+      parent_todo_id: id(10),
+      completion_date: '2026-12-07',
+      completed_at: '2026-12-07T15:30:00.000Z',
+    });
+    const result = await stopRepeat(ctx, { id: `${id(10)}_2026-12-07` });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'update',
+        values: {
+          recurring: false,
+          day: 'MONDAY',
+          actual_date: '2026-12-07T12:00:00.000Z',
+          completed: true,
+          completed_at: '2026-12-07T16:00:00.000Z',
+        },
+        ids: [id(10)],
+      },
+      {
+        table: 'todos',
+        op: 'update',
+        values: { completed: true, completed_at: '2026-12-07T15:30:00.000Z' },
+        ids: [id(11)],
+      },
+    ]);
+    expect(result).toMatchObject({
+      status: 'completed',
+      due_date: '2026-12-07',
+      sub_items: [{ id: id(11), status: 'completed' }],
+    });
+    // nothing is left open
+    const listed = await listTodos(ctx, { from: '2026-11-01', to: '2026-12-31', search: 'review' });
+    expect(listed.todos).toEqual([]);
+    // the earlier ticks are kept, not deleted
+    expect(db.tables.recurring_completions.some((c) => c.id === 'c1')).toBe(true);
+  });
+
+  it('clears a sub-item tick left over from before the to-do repeated', async () => {
+    const { ctx, db } = setup();
+    Object.assign(
+      db.tables.todos.find((t) => t.id === id(11)),
+      { completed: true, completed_at: '2026-10-01T00:00:00.000Z' }
+    );
+    const result = await stopRepeat(ctx, { id: `${id(10)}_2026-12-14` });
+    expect(db.writes[1]).toEqual({
+      table: 'todos',
+      op: 'update',
+      values: { completed: false, completed_at: null },
+      ids: [id(11)],
+    });
+    expect(result.sub_items[0].status).toBe('open');
+  });
+
+  it('a completed day with no time recorded is stamped now', async () => {
+    const { ctx, db } = setup();
+    // Stretch on the 12th was ticked with no time in the seed
+    await stopRepeat(ctx, { id: `${id(12)}_2026-12-12` });
+    expect(db.writes[0].values).toMatchObject({
+      completed: true,
+      completed_at: NOW.toISOString(),
+      day: 'SATURDAY',
+    });
+  });
+
+  it('set_repeat brings the series back', async () => {
+    const { ctx } = setup();
+    await stopRepeat(ctx, { id: `${id(10)}_2026-12-14` });
+    const again = await setRepeat(ctx, { id: id(10), repeat: 'weekly' });
+    expect(again.next_days.map((d) => d.due_date)).toEqual([
+      '2026-12-14',
+      '2026-12-21',
+      '2026-12-28',
+    ]);
+    const repeating = await listRepeating(ctx, { search: 'review' });
+    expect(repeating.repeating[0]).toMatchObject({ id: id(10), repeats: 'weekly' });
+  });
+
+  it('refuses what it should not stop, and changes nothing', async () => {
+    const { ctx, db } = setup();
+    db.tables.todos.push({
+      completed: false,
+      parent_task_id: null,
+      ...todo(20, {
+        text: "Sam's birthday",
+        day: 'THURSDAY',
+        actual_date: '2026-03-05',
+        recurring: true,
+        repeat_frequency: 'every:1:years',
+        person_tag: 'birthday',
+      }),
+    });
+    const stop = (itemId) => stopRepeat(ctx, { id: itemId });
+    await rejects(stop(id(1)), /does not repeat/);
+    await rejects(stop(`${id(1)}_2026-12-11`), /does not repeat/);
+    await rejects(stop(id(4)), /does not repeat/);
+    await rejects(stop(id(11)), /sub-item/);
+    await rejects(stop(`${id(11)}_2026-12-14`), /sub-item/);
+    await rejects(stop(id(10)), /which day to keep/);
+    await rejects(stop(`${id(10)}_2026-12-15`), /does not fall on/);
+    await rejects(stop(`${id(12)}_2026-12-13`), /already moved/);
+    await rejects(stop(`${id(20)}_2027-03-05`), /birthday/);
+    await rejects(stop(id(999)), /No to-do found/);
+    await rejects(stop(`${id(91)}_2026-12-11`), /No to-do found/);
+    await rejects(stop('abc'), /not a valid id/);
+    await rejects(stopRepeat(ctx, {}), /"id" is required/);
+    await rejects(stopRepeat(ctx, { id: `${id(10)}_2026-12-14`, delete: true }), /Unknown field/);
+    expect(db.writes).toEqual([]);
+    expect(db.tables.todos.find((t) => t.id === id(91)).recurring).toBe(true);
+  });
+
+  it('reports a failed save and leaves the series as it was', async () => {
+    const { ctx, db } = setup();
+    db.failNext('todos', 'update', 'connection reset');
+    await rejects(
+      stopRepeat(ctx, { id: `${id(10)}_2026-12-14` }),
+      /Could not stop the repeat: connection reset/
+    );
+    expect(db.tables.todos.find((t) => t.id === id(10)).recurring).toBe(true);
+  });
+
+  it('says so when a sub-item tick could not be saved', async () => {
+    const { ctx, db } = setup();
+    db.tables.recurring_subitem_completions.push({
+      id: 's1',
+      user_id: ME,
+      subitem_id: id(11),
+      parent_todo_id: id(10),
+      completion_date: '2026-12-14',
+      completed_at: '2026-12-14T15:30:00.000Z',
+    });
+    // the second update, the sub-item's, fails
+    let updates = 0;
+    const flaky = {
+      from: (table) => {
+        const query = db.from(table);
+        const update = query.update.bind(query);
+        query.update = (values) => {
+          if (table === 'todos' && ++updates === 2) db.failNext('todos', 'update', 'timeout');
+          return update(values);
+        };
+        return query;
+      },
+    };
+    const result = await stopRepeat({ ...ctx, db: flaky }, { id: `${id(10)}_2026-12-14` });
+    expect(result.status).toBe('open');
+    expect(result.warning).toMatch(/1 sub-item\(s\) could not be updated/);
+    expect(db.tables.todos.find((t) => t.id === id(10)).recurring).toBe(false);
+  });
+});
+
 describe('create_calendar_invite', () => {
   const read = (link) => Object.fromEntries(new URL(link).searchParams);
 
@@ -1259,5 +1471,8 @@ describe('the database’s own row rules', () => {
       'Weekly review',
     ]);
     expect(db.writes).toHaveLength(6);
+    const stopped = await stopRepeat(ctx, { id: `${id(10)}_2026-12-21` });
+    expect(stopped).toMatchObject({ id: id(10), status: 'open', due_date: '2026-12-21' });
+    expect(db.writes).toHaveLength(7);
   });
 });

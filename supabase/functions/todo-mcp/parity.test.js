@@ -16,6 +16,7 @@ import {
   parseCustomFrequency as appParseCustomFrequency,
 } from '../../../src/lib/frequency';
 import { createGoogleCalendarUrl } from '../../../src/lib/calendar';
+import { groupTodosByDay } from '../../../src/lib/groupTodosByDay';
 import {
   MAX_TASK_LENGTH as APP_MAX_TASK,
   MAX_NOTES_LENGTH as APP_MAX_NOTES,
@@ -32,7 +33,8 @@ import {
   REPEAT_PRESET_IDS,
 } from './lib/dates.ts';
 import { buildCalendarLink, buildDescription, parseEventTime } from './lib/calendar.ts';
-import { MAX_NOTES_LENGTH, MAX_TASK_LENGTH } from './tools.ts';
+import { MAX_NOTES_LENGTH, MAX_TASK_LENGTH, setRepeat, stopRepeat } from './tools.ts';
+import { createFakeDb } from './testing/fakeDb.js';
 
 const FREQUENCIES = [
   'daily',
@@ -179,6 +181,89 @@ describe('repeat schedules match the app', () => {
     for (const bad of ['nonsense', '', null, undefined, 5, 'every:2:fortnights', 'days:XX']) {
       expect(normalizeRepeat(bad), String(bad)).toBeNull();
     }
+  });
+});
+
+describe('the app’s own week view after a repeat is set or stopped', () => {
+  const ME = '11111111-1111-4111-8111-111111111111';
+  const TODO = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const SUB = 'aaaaaaaa-0000-4000-8000-000000000002';
+  const days = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+  // The week of Sunday 2026-12-13, as the app would have it on screen
+  const week = (db) =>
+    groupTodosByDay({
+      todos: db.tables.todos,
+      completions: db.tables.recurring_completions,
+      subItemCompletions: db.tables.recurring_subitem_completions,
+      days,
+      getDateForDay: (i) => new Date(2026, 11, 13 + i),
+    });
+  const setup = () => {
+    const db = createFakeDb({
+      seed: {
+        todos: [
+          { id: TODO, user_id: ME, text: 'Review', day: 'MONDAY', actual_date: '2026-12-14' },
+          { id: SUB, user_id: ME, text: 'Agenda', day: 'MONDAY', parent_task_id: TODO },
+        ],
+        recurring_completions: [],
+        recurring_subitem_completions: [],
+      },
+    });
+    const ctx = {
+      db,
+      userId: ME,
+      timeZone: 'America/Phoenix',
+      now: () => new Date('2026-12-11T15:00:00.000Z'),
+    };
+    return { db, ctx };
+  };
+
+  it('a repeat set here shows on the same days the tool reports', async () => {
+    const { db, ctx } = setup();
+    const result = await setRepeat(ctx, { id: TODO, repeat: 'days:MO,WE,FR' });
+    const view = week(db);
+    const shown = days.flatMap((day) => view[day].map((t) => t.id));
+    expect(shown).toEqual(result.next_days.map((d) => d.id));
+    expect(view.MONDAY[0]).toMatchObject({
+      recurring: true,
+      isRecurringInstance: true,
+      repeatFrequency: 'days:MO,WE,FR',
+    });
+  });
+
+  it('a stopped repeat shows once, as an ordinary to-do, with that day’s ticks', async () => {
+    const { db, ctx } = setup();
+    await setRepeat(ctx, { id: TODO, repeat: 'daily' });
+    db.tables.recurring_completions.push({
+      user_id: ME,
+      todo_id: TODO,
+      completion_date: '2026-12-16',
+      completed_at: '2026-12-16T17:00:00.000Z',
+      skipped: false,
+    });
+    db.tables.recurring_subitem_completions.push({
+      user_id: ME,
+      subitem_id: SUB,
+      parent_todo_id: TODO,
+      completion_date: '2026-12-16',
+      completed_at: '2026-12-16T16:00:00.000Z',
+    });
+    expect(days.flatMap((day) => week(db)[day]).length).toBe(6);
+
+    await stopRepeat(ctx, { id: `${TODO}_2026-12-16` });
+    const view = week(db);
+    expect(days.map((day) => view[day].length)).toEqual([0, 0, 0, 1, 0, 0, 0]);
+    expect(view.WEDNESDAY[0]).toMatchObject({
+      id: TODO,
+      text: 'Review',
+      recurring: false,
+      isRecurringInstance: false,
+      completed: true,
+      completedAt: '2026-12-16T17:00:00.000Z',
+    });
+    expect(view.WEDNESDAY[0].subItems).toMatchObject([
+      { id: SUB, completed: true, isRecurringSubItem: false },
+    ]);
   });
 });
 

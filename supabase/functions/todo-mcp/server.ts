@@ -19,6 +19,7 @@ import {
   listTodos,
   moveTodos,
   setRepeat,
+  stopRepeat,
 } from './tools.ts';
 
 const id = (what: string) =>
@@ -50,7 +51,7 @@ export const buildServer = (ctx: ToolContext): McpServer => {
     { name: 'tabs-day-todos', version: '1.0.0' },
     {
       instructions:
-        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do, except move_todos, which moves several to one day. A repeating to-do has one id for the whole series and, for each day, that id followed by _YYYY-MM-DD; list_repeating shows every series with its schedule. Nothing can be deleted here, and a repeat cannot be switched off here.",
+        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do, except move_todos, which moves several to one day. A repeating to-do has one id for the whole series and, for each day, that id followed by _YYYY-MM-DD; list_repeating shows every series with its schedule. Nothing can be deleted here.",
     }
   );
 
@@ -213,7 +214,7 @@ export const buildServer = (ctx: ToolContext): McpServer => {
     {
       title: 'Make a to-do repeat, or change its schedule',
       description:
-        "Works like the app's Repeat menu. For a one-time to-do: it starts repeating from its due date. For a repeating to-do: give the id of one of its days (ending in _YYYY-MM-DD, such as next_id from list_repeating); the schedule changes for the whole series and now starts on that day, so earlier days no longer show. weekly, bi-weekly, monthly and every:N:... are counted from the start day. Not for Task Bank to-dos (give them a date first) or sub-items. A repeat cannot be switched off here; the owner removes a repeating to-do in the app.",
+        "Works like the app's Repeat menu. For a one-time to-do: it starts repeating from its due date. For a repeating to-do: give the id of one of its days (ending in _YYYY-MM-DD, such as next_id from list_repeating); the schedule changes for the whole series and now starts on that day, so earlier days no longer show. weekly, bi-weekly, monthly and every:N:... are counted from the start day. Not for Task Bank to-dos (give them a date first) or sub-items. To end a repeat use stop_repeat.",
       inputSchema: z.object({
         id: id('Id of the to-do'),
         repeat: repeat('The new schedule'),
@@ -226,6 +227,18 @@ export const buildServer = (ctx: ToolContext): McpServer => {
       },
     },
     run(setRepeat)
+  );
+
+  server.registerTool(
+    'stop_repeat',
+    {
+      title: 'Stop a to-do repeating',
+      description:
+        'End a repeating to-do. Give the id of the one day to keep (ending in _YYYY-MM-DD, such as next_id from list_repeating): the to-do becomes a one-time to-do on that day, open, or completed if that day was already done, and every other day of the series stops showing, past days included. Nothing is deleted, and set_repeat on the same to-do brings the series back. If the owner wants nothing left to do, complete the remaining one-time to-do afterwards with complete_todo. This ends the whole series, so confirm with the owner which to-do they mean before calling it.',
+      inputSchema: z.object({ id: id('Id of the day to keep') }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    run(stopRepeat)
   );
 
   server.registerTool(
