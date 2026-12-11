@@ -16,6 +16,7 @@ import {
   changeDate,
   completeTodo,
   createCalendarInvite,
+  editTodo,
   listRepeating,
   listTodos,
   moveTodos,
@@ -49,10 +50,10 @@ const repeat = (what: string) =>
 
 export const buildServer = (ctx: ToolContext): McpServer => {
   const server = new McpServer(
-    { name: 'tabs-day-todos', version: '1.1.0' },
+    { name: 'tabs-day-todos', version: '1.2.0' },
     {
       instructions:
-        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do, except move_todos, which moves several to one day. A repeating to-do has one id for the whole series and, for each day, that id followed by _YYYY-MM-DD; list_repeating shows every series with its schedule. Nothing can be deleted here." +
+        "Manages the owner's to-dos in tabs.day. Call list_todos first to get ids; its `today` field is today's date where the owner lives. Each call changes one to-do, except move_todos, which moves several to one day. A repeating to-do has one id for the whole series and, for each day, that id followed by _YYYY-MM-DD; list_repeating shows every series with its schedule. edit_todo renames a to-do or sub-item and edits its note. No to-do can be deleted here." +
         whichAccount(ctx.account, ctx.list),
     }
   );
@@ -149,6 +150,39 @@ export const buildServer = (ctx: ToolContext): McpServer => {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     run(addSubtask)
+  );
+
+  server.registerTool(
+    'edit_todo',
+    {
+      title: 'Rename a to-do or sub-item, or edit its note',
+      description:
+        'Change the name and/or the note of one to-do or one sub-item. `title` is the new name. For the note use one of: `add_to_notes`, which adds text on a new line after what is already there (use this when the owner says "add a note"), or `notes`, which replaces the whole note (an empty string clears it). list_todos shows the current note. For a repeating to-do, or a sub-item of one, the change shows on every day it comes up. The answer gives previous_title and previous_notes, so a wrong edit can be put back. A birthday to-do from the People screen cannot be renamed here; its note can be edited.',
+      inputSchema: z.object({
+        id: id('Id of the to-do or sub-item'),
+        title: z.string().min(1).max(MAX_TASK_LENGTH).optional().describe('The new name'),
+        notes: z
+          .string()
+          .max(MAX_NOTES_LENGTH)
+          .optional()
+          .describe(
+            'The whole new note, replacing what was there. An empty string clears the note'
+          ),
+        add_to_notes: z
+          .string()
+          .min(1)
+          .max(MAX_NOTES_LENGTH)
+          .optional()
+          .describe('Text to add on a new line at the end of the note. Not together with notes'),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    run(editTodo)
   );
 
   server.registerTool(

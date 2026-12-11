@@ -698,6 +698,120 @@ export const addSubtask = async (ctx: ToolContext, rawArgs: unknown) => {
   };
 };
 
+// ---------- edit_todo ----------
+
+const optionalNotes = (value: unknown, name: string): string | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new ToolError(`"${name}" must be text.`);
+  if (value.length > MAX_NOTES_LENGTH) {
+    throw new ToolError(
+      `"${name}" is too long: ${value.length} characters, the limit is ${MAX_NOTES_LENGTH}.`
+    );
+  }
+  return value;
+};
+
+// Rename a to-do or sub-item, and write, add to or clear its note. The app
+// saves these the same way (updateTaskText, updateTaskNotes, updateSubItemText
+// and updateSubItemNotes in src/hooks/useTodos.js): one row's `text` and
+// `notes`, so a repeating to-do changes on every day it comes up.
+export const editTodo = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['id', 'title', 'notes', 'add_to_notes']);
+  const ref = parseItemId(args.id, 'id');
+  const title =
+    args.title === undefined || args.title === null
+      ? undefined
+      : requiredText(args.title, 'title', MAX_TASK_LENGTH);
+  const notes = optionalNotes(args.notes, 'notes');
+  const addition = optionalNotes(args.add_to_notes, 'add_to_notes');
+  if (notes !== undefined && addition !== undefined) {
+    throw new ToolError(
+      'Give "notes" (the whole new note) or "add_to_notes" (text to add to the note), not both.'
+    );
+  }
+  if (addition !== undefined && !addition.trim()) {
+    throw new ToolError('"add_to_notes" cannot be empty.');
+  }
+  if (title === undefined && notes === undefined && addition === undefined) {
+    throw new ToolError('Nothing to change. Give "title", "notes" or "add_to_notes".');
+  }
+
+  const row = await loadTodo(ctx, ref.uuid);
+  if (!row) throw notFound(args.id);
+  const parent = row.parent_task_id ? await loadTodo(ctx, row.parent_task_id) : null;
+  if (row.parent_task_id && !parent) throw notFound(args.id);
+  // A repeating to-do, or a sub-item of one, may be named by one of its days;
+  // the change is to the whole series either way.
+  const repeating = isRepeating(parent ?? row);
+  if (ref.date && !repeating) throw dayNotExpected(row.id);
+
+  if (title !== undefined && !parent && row.person_tag === BIRTHDAY_TAG) {
+    throw new ToolError(
+      "That is a birthday to-do, which the app's People screen names after the person and would rename back. Change the person's name there instead. Its note can be edited here."
+    );
+  }
+
+  const oldTitle = titleOf(row);
+  const oldNotes: string | null =
+    typeof row.notes === 'string' && row.notes.trim() ? row.notes : null;
+
+  let newNotes = oldNotes;
+  if (notes !== undefined) newNotes = notes.trim() ? notes : null;
+  if (addition !== undefined) {
+    newNotes = oldNotes ? `${oldNotes.replace(/\s+$/, '')}\n${addition.trim()}` : addition.trim();
+    if (newNotes.length > MAX_NOTES_LENGTH) {
+      throw new ToolError(
+        `The note would be too long: ${newNotes.length} characters with this added, the limit is ${MAX_NOTES_LENGTH}. The note is ${oldNotes?.length ?? 0} characters now. Shorten what you add, or rewrite the whole note with "notes".`
+      );
+    }
+  }
+
+  const patch: Record<string, unknown> = {};
+  if (title !== undefined && title !== oldTitle) patch.text = title;
+  if (newNotes !== oldNotes) patch.notes = newNotes;
+  const changed = [...('text' in patch ? ['title'] : []), ...('notes' in patch ? ['notes'] : [])];
+
+  const what = parent ? 'sub-item' : 'to-do';
+  const answer = (extra: Record<string, unknown>) => ({
+    id: formatId(row.id, repeating ? ref.date : null),
+    kind: what,
+    title: title ?? oldTitle,
+    notes: newNotes,
+    ...(parent
+      ? {
+          parent_id: formatId(parent.id, repeating ? ref.date : null),
+          parent_title: titleOf(parent),
+        }
+      : {}),
+    ...extra,
+  });
+
+  if (Object.keys(patch).length === 0) return answer({ unchanged: true });
+
+  const { data, error } = await ctx.db
+    .from('todos')
+    .update(patch)
+    .eq('id', row.id)
+    .eq('user_id', ctx.userId)
+    .select('id');
+  if (error) fail(`save the ${what}`, error);
+  if (!data || data.length === 0) throw notFound(args.id);
+
+  return answer({
+    changed,
+    // What it said before, so a wrong edit can be put back
+    ...(changed.includes('title') ? { previous_title: oldTitle } : {}),
+    ...(changed.includes('notes') ? { previous_notes: oldNotes } : {}),
+    ...(repeating
+      ? {
+          note: parent
+            ? 'The to-do above it repeats, so this sub-item changed on every day it comes up.'
+            : 'This to-do repeats, so it changed on every day it comes up.',
+        }
+      : {}),
+  });
+};
+
 // ---------- change_date ----------
 
 export const changeDate = async (ctx: ToolContext, rawArgs: unknown) => {

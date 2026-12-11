@@ -7,6 +7,7 @@ import {
   addSubtask,
   changeDate,
   createCalendarInvite,
+  editTodo,
   moveTodos,
   listRepeating,
   setRepeat,
@@ -561,6 +562,222 @@ describe('add_subtask', () => {
     await rejects(addSubtask(ctx, { todo_id: id(1), title: '' }), /cannot be empty/);
     await rejects(addSubtask(ctx, { todo_id: id(1), title: 'x'.repeat(501) }), /limit is 500/);
     expect(db.writes).toEqual([]);
+  });
+});
+
+describe('edit_todo', () => {
+  const noteOf = (db, n) => db.tables.todos.find((row) => row.id === id(n)).notes ?? null;
+  const textOf = (db, n) => db.tables.todos.find((row) => row.id === id(n)).text;
+
+  it('renames a to-do the way the app does: one field on its own row', async () => {
+    const { ctx, db } = setup();
+    const result = await editTodo(ctx, { id: id(1), title: '  Call the dentist about Friday ' });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'update',
+        values: { text: 'Call the dentist about Friday' },
+        ids: [id(1)],
+      },
+    ]);
+    expect(result).toEqual({
+      id: id(1),
+      kind: 'to-do',
+      title: 'Call the dentist about Friday',
+      notes: null,
+      changed: ['title'],
+      previous_title: 'Call the dentist',
+    });
+    const listed = await listTodos(ctx, { search: 'about friday' });
+    expect(listed.todos.map((t) => t.id)).toEqual([id(1)]);
+  });
+
+  it('writes a first note, replaces a note and clears one', async () => {
+    const { ctx, db } = setup();
+    const first = await editTodo(ctx, { id: id(1), notes: 'Ask for Dr. Lee\nMornings only' });
+    expect(db.writes[0]).toEqual({
+      table: 'todos',
+      op: 'update',
+      values: { notes: 'Ask for Dr. Lee\nMornings only' },
+      ids: [id(1)],
+    });
+    expect(first).toMatchObject({ changed: ['notes'], previous_notes: null });
+
+    const replaced = await editTodo(ctx, { id: id(5), notes: 'Window seat' });
+    expect(replaced).toMatchObject({
+      notes: 'Window seat',
+      changed: ['notes'],
+      previous_notes: 'Ask about the dentist too',
+    });
+    expect(noteOf(db, 5)).toBe('Window seat');
+
+    // Blank clears it, stored as the app stores a cleared sub-item note
+    const cleared = await editTodo(ctx, { id: id(5), notes: '   ' });
+    expect(cleared).toMatchObject({ notes: null, previous_notes: 'Window seat' });
+    expect(db.writes.at(-1).values).toEqual({ notes: null });
+  });
+
+  it('adds to a note on a new line, keeping what was there', async () => {
+    const { ctx, db } = setup();
+    const result = await editTodo(ctx, { id: id(5), add_to_notes: '  Called, left a voicemail ' });
+    expect(result).toMatchObject({
+      notes: 'Ask about the dentist too\nCalled, left a voicemail',
+      previous_notes: 'Ask about the dentist too',
+    });
+    expect(noteOf(db, 5)).toBe('Ask about the dentist too\nCalled, left a voicemail');
+
+    // With no note yet, the addition is the note
+    const fresh = await editTodo(ctx, { id: id(1), add_to_notes: 'Bring the card' });
+    expect(fresh).toMatchObject({ notes: 'Bring the card', previous_notes: null });
+  });
+
+  it('renames and notes a sub-item, and says which to-do it is under', async () => {
+    const { ctx, db } = setup();
+    const result = await editTodo(ctx, {
+      id: id(6),
+      title: 'Book the flights',
+      notes: 'Aisle seats',
+    });
+    expect(db.writes).toEqual([
+      {
+        table: 'todos',
+        op: 'update',
+        values: { text: 'Book the flights', notes: 'Aisle seats' },
+        ids: [id(6)],
+      },
+    ]);
+    expect(result).toEqual({
+      id: id(6),
+      kind: 'sub-item',
+      title: 'Book the flights',
+      notes: 'Aisle seats',
+      parent_id: id(5),
+      parent_title: 'Plan trip',
+      changed: ['title', 'notes'],
+      previous_title: 'Book flights',
+      previous_notes: null,
+    });
+    const listed = await listTodos(ctx, { search: 'plan trip' });
+    expect(listed.todos[0].sub_items.find((s) => s.id === id(6))).toMatchObject({
+      title: 'Book the flights',
+      notes: 'Aisle seats',
+    });
+  });
+
+  it('a repeating to-do changes as a whole series, named by a day or not', async () => {
+    const { ctx, db } = setup();
+    const byDay = await editTodo(ctx, { id: `${id(10)}_2026-12-14`, title: 'Weekly review call' });
+    expect(db.writes[0]).toMatchObject({ ids: [id(10)], values: { text: 'Weekly review call' } });
+    expect(byDay.id).toBe(`${id(10)}_2026-12-14`);
+    expect(byDay.note).toMatch(/every day it comes up/);
+    expect(byDay.notes).toBe('Bring numbers');
+
+    const bySeries = await editTodo(ctx, { id: id(10), add_to_notes: 'And the forecast' });
+    expect(bySeries.id).toBe(id(10));
+    expect(noteOf(db, 10)).toBe('Bring numbers\nAnd the forecast');
+
+    const sub = await editTodo(ctx, { id: `${id(11)}_2026-12-14`, title: 'Inbox to zero' });
+    expect(sub).toMatchObject({
+      id: `${id(11)}_2026-12-14`,
+      kind: 'sub-item',
+      parent_id: `${id(10)}_2026-12-14`,
+    });
+    expect(sub.note).toMatch(/sub-item changed on every day/);
+    // No row for a day is written: the app keeps the name and note on the series
+    expect(db.writes.every((w) => w.table === 'todos' && w.op === 'update')).toBe(true);
+  });
+
+  it('edits Task Bank and completed to-dos too', async () => {
+    const { ctx, db } = setup();
+    await editTodo(ctx, { id: id(4), title: 'Someday, maybe' });
+    await editTodo(ctx, { id: id(3), notes: 'Went fine' });
+    expect(textOf(db, 4)).toBe('Someday, maybe');
+    expect(noteOf(db, 3)).toBe('Went fine');
+  });
+
+  it('writes nothing when nothing would change', async () => {
+    const { ctx, db } = setup();
+    // 'Plan trip ' is stored with a trailing space; the same name is no change
+    const same = await editTodo(ctx, {
+      id: id(5),
+      title: 'Plan trip',
+      notes: 'Ask about the dentist too',
+    });
+    expect(same).toMatchObject({ unchanged: true, title: 'Plan trip' });
+    expect(same.changed).toBeUndefined();
+    expect((await editTodo(ctx, { id: id(1), notes: '' })).unchanged).toBe(true);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('refuses a rename of a birthday to-do but lets its note change', async () => {
+    const { ctx, db } = setup();
+    db.tables.todos.push({
+      completed: false,
+      parent_task_id: null,
+      ...todo(20, {
+        text: "Sam's birthday",
+        day: 'THURSDAY',
+        actual_date: '2026-03-05',
+        recurring: true,
+        repeat_frequency: 'every:1:years',
+        person_tag: 'birthday',
+      }),
+    });
+    await rejects(editTodo(ctx, { id: id(20), title: 'Sam turns 40' }), /People screen/);
+    await rejects(editTodo(ctx, { id: id(20), title: 'Sam turns 40', notes: 'x' }), /People/);
+    expect(db.writes).toEqual([]);
+    await editTodo(ctx, { id: id(20), notes: 'Likes lemon cake' });
+    expect(noteOf(db, 20)).toBe('Likes lemon cake');
+    expect(textOf(db, 20)).toBe("Sam's birthday");
+  });
+
+  it('checks its input and changes nothing when it is wrong', async () => {
+    const { ctx, db } = setup();
+    const edit = (args) => editTodo(ctx, args);
+    await rejects(edit({ id: id(1) }), /Nothing to change/);
+    await rejects(edit({ id: id(1), title: '   ' }), /cannot be empty/);
+    await rejects(edit({ id: id(1), title: 'x'.repeat(501) }), /limit is 500/);
+    await rejects(edit({ id: id(1), title: 42 }), /must be text/);
+    await rejects(edit({ id: id(1), notes: 'x'.repeat(2001) }), /limit is 2000/);
+    await rejects(edit({ id: id(1), notes: 7 }), /"notes" must be text/);
+    await rejects(edit({ id: id(1), add_to_notes: '  ' }), /cannot be empty/);
+    await rejects(edit({ id: id(1), notes: 'a', add_to_notes: 'b' }), /not both/);
+    await rejects(edit({ id: id(1), text: 'x' }), /Unknown field "text"/);
+    await rejects(edit({ id: 'nope', title: 'x' }), /not a valid id/);
+    await rejects(edit({ title: 'x' }), /"id" is required/);
+    // An id with a day on a to-do that does not repeat, or on its sub-item
+    await rejects(edit({ id: `${id(1)}_2026-12-11`, title: 'x' }), /does not repeat/);
+    await rejects(edit({ id: `${id(6)}_2026-12-15`, title: 'x' }), /does not repeat/);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('an addition that would pass the limit is refused, with the sizes', async () => {
+    const { ctx, db } = setup();
+    await editTodo(ctx, { id: id(1), notes: 'x'.repeat(1990) });
+    await rejects(
+      editTodo(ctx, { id: id(1), add_to_notes: 'y'.repeat(20) }),
+      /2011 characters with this added, the limit is 2000\. The note is 1990 characters now/
+    );
+    expect(noteOf(db, 1)).toBe('x'.repeat(1990));
+    // Exactly at the limit is fine
+    await editTodo(ctx, { id: id(1), add_to_notes: 'y'.repeat(9) });
+    expect(noteOf(db, 1)).toHaveLength(2000);
+  });
+
+  it('reports ids that do not exist or belong to someone else', async () => {
+    const { ctx, db } = setup();
+    await rejects(editTodo(ctx, { id: id(999), title: 'x' }), /No to-do found/);
+    await rejects(editTodo(ctx, { id: id(90), title: 'Mine now' }), /No to-do found/);
+    await rejects(editTodo(ctx, { id: id(91), notes: 'x' }), /No to-do found/);
+    expect(db.writes).toEqual([]);
+    expect(db.tables.todos.find((row) => row.id === id(90)).text).toBe('Not mine');
+  });
+
+  it('reports a failed save and leaves the to-do as it was', async () => {
+    const { ctx, db } = setup();
+    db.failNext('todos', 'update');
+    await rejects(editTodo(ctx, { id: id(1), title: 'New name' }), /Could not save the to-do/);
+    expect(textOf(db, 1)).toBe('Call the dentist');
   });
 });
 
