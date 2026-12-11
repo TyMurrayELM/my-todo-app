@@ -9,7 +9,12 @@ import {
   getLocalDateString,
   shouldShowOnDate,
 } from '../../../src/lib/dates';
-import { parseCustomFrequency as appParseCustomFrequency } from '../../../src/lib/frequency';
+import {
+  buildIntervalFrequency,
+  buildWeekdaysFrequency,
+  describeCustomFrequency,
+  parseCustomFrequency as appParseCustomFrequency,
+} from '../../../src/lib/frequency';
 import { createGoogleCalendarUrl } from '../../../src/lib/calendar';
 import {
   MAX_TASK_LENGTH as APP_MAX_TASK,
@@ -20,8 +25,11 @@ import {
   actualDateValue,
   addDays,
   dayNameOf,
+  describeRepeat,
+  normalizeRepeat,
   occursOn,
   parseCustomFrequency,
+  REPEAT_PRESET_IDS,
 } from './lib/dates.ts';
 import { buildCalendarLink, buildDescription, parseEventTime } from './lib/calendar.ts';
 import { MAX_NOTES_LENGTH, MAX_TASK_LENGTH } from './tools.ts';
@@ -110,6 +118,67 @@ describe('date rules match the app', () => {
     const task = { recurring: false, repeat_frequency: 'daily', actual_date: '2026-12-01' };
     expect(occursOn(task, '2026-12-01')).toBe(shouldShowOnDate(task, localDate('2026-12-01')));
     expect(occursOn(task, '2026-12-01')).toBe(false);
+  });
+});
+
+describe('repeat schedules match the app', () => {
+  it('every menu schedule is one the app shows on some day', () => {
+    expect(REPEAT_PRESET_IDS).toHaveLength(7);
+    for (const preset of REPEAT_PRESET_IDS) {
+      expect(normalizeRepeat(preset)).toBe(preset);
+      expect(appParseCustomFrequency(preset), preset).toBeNull();
+      const task = { recurring: true, repeat_frequency: preset, actual_date: '2026-11-02' };
+      let shown = 0;
+      for (let i = 0; i < 62; i++) {
+        if (shouldShowOnDate(task, localDate(addDays('2026-11-02', i)))) shown++;
+      }
+      expect(shown, preset).toBeGreaterThan(0);
+      expect(describeRepeat(preset), preset).toMatch(/^Repeats /);
+    }
+  });
+
+  it('stores an interval exactly as the app’s picker builds it, within the app’s limits', () => {
+    const limits = { days: 365, weeks: 365, months: 24, years: 10 };
+    for (const [unit, max] of Object.entries(limits)) {
+      for (let n = 0; n <= 400; n++) {
+        const built = buildIntervalFrequency(n, unit);
+        const allowed = appParseCustomFrequency(built) !== null;
+        expect(allowed, built).toBe(n >= 1 && n <= max);
+        expect(normalizeRepeat(built), built).toBe(allowed ? built : null);
+      }
+    }
+    expect(normalizeRepeat(' Every:03:Days ')).toBe(buildIntervalFrequency(3, 'days'));
+  });
+
+  it('stores weekdays exactly as the app’s picker builds them', () => {
+    // every set of weekdays, picked in any order
+    for (let mask = 1; mask < 128; mask++) {
+      const days = [0, 1, 2, 3, 4, 5, 6].filter((i) => mask & (1 << i));
+      const built = buildWeekdaysFrequency(days);
+      expect(normalizeRepeat(built)).toBe(built);
+      const backwards = `days:${built.slice(5).split(',').reverse().join(',').toLowerCase()}`;
+      expect(normalizeRepeat(backwards)).toBe(built);
+    }
+    expect(normalizeRepeat('days:FR,MO,WE,MO')).toBe(buildWeekdaysFrequency([5, 1, 3, 1]));
+  });
+
+  it('describes a custom schedule in the app’s own words', () => {
+    for (const frequency of FREQUENCIES) {
+      if (REPEAT_PRESET_IDS.includes(frequency)) continue;
+      expect(describeRepeat(frequency), String(frequency)).toBe(describeCustomFrequency(frequency));
+    }
+  });
+
+  it('whatever it accepts, the app can read back', () => {
+    for (const frequency of FREQUENCIES) {
+      const stored = normalizeRepeat(frequency);
+      if (stored === null) continue;
+      const known = REPEAT_PRESET_IDS.includes(stored) || appParseCustomFrequency(stored) !== null;
+      expect(known, String(frequency)).toBe(true);
+    }
+    for (const bad of ['nonsense', '', null, undefined, 5, 'every:2:fortnights', 'days:XX']) {
+      expect(normalizeRepeat(bad), String(bad)).toBeNull();
+    }
   });
 });
 

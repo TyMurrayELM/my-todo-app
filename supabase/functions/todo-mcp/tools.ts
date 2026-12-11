@@ -1,7 +1,7 @@
-// The six to-do tools. Each one reads and writes the same rows, in the same
+// The to-do tools. Each one reads and writes the same rows, in the same
 // shape, as the app's src/hooks/useTodos.js, so a change made here looks like
 // any other edit when the app next loads. Nothing here deletes a row, and each
-// call works on one to-do (or builds one calendar link).
+// call works on one to-do (or builds one calendar link), except move_todos.
 //
 // `db` is a Supabase client signed in as the owner, so the database's own
 // row rules apply on top of the user_id filters below.
@@ -12,7 +12,9 @@ import {
   addDays,
   dayNameOf,
   daysBetween,
+  describeRepeat,
   isDateString,
+  normalizeRepeat,
   occursOn,
   todayIn,
 } from './lib/dates.ts';
@@ -30,6 +32,13 @@ const MAX_GUESTS = 20;
 const MAX_EMAIL_LENGTH = 254;
 const MAX_EVENT_DAYS = 31;
 export const MAX_BULK_MOVE = 50;
+export const MAX_REPEAT_LENGTH = 40;
+// The longest gap the app allows between two days of a repeating to-do is ten
+// years, so the next day is always found inside this many days.
+const NEXT_DAY_SEARCH_DAYS = 3700;
+const NEXT_DAYS_SHOWN = 3;
+// The People screen keeps each person's birthday to-do in step by itself
+const BIRTHDAY_TAG = 'birthday';
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 20;
 const ID_CHUNK = 100;
@@ -85,6 +94,45 @@ const optionalDate = (value: unknown, name: string): string | null => {
   if (value === undefined || value === null || value === '') return null;
   if (!isDateString(value)) {
     throw new ToolError(`"${name}" must be a real date written as YYYY-MM-DD, like 2026-12-15.`);
+  }
+  return value;
+};
+
+const REPEAT_HELP =
+  'Use daily, every-other-day, weekdays, weekly, bi-weekly, monthly or first-of-month; or every:N:days, every:N:weeks, every:N:months, every:N:years (like every:3:days; N is 1 to 365 for days and weeks, 1 to 24 for months, 1 to 10 for years); or days: followed by day codes from SU, MO, TU, WE, TH, FR, SA (like days:MO,WE,FR).';
+
+const requiredRepeat = (value: unknown, name: string): string => {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ToolError(`"${name}" is required and must be text. ${REPEAT_HELP}`);
+  }
+  const repeat = value.length > MAX_REPEAT_LENGTH ? null : normalizeRepeat(value);
+  if (!repeat) {
+    throw new ToolError(
+      `"${value.trim().slice(0, MAX_REPEAT_LENGTH)}" is not a repeat schedule the app has. ${REPEAT_HELP}`
+    );
+  }
+  return repeat;
+};
+
+const optionalSearch = (value: unknown): string => {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw new ToolError('"search" must be text.');
+  const search = value.trim().toLowerCase();
+  if (search.length > MAX_SEARCH_LENGTH) {
+    throw new ToolError(`"search" is too long; the limit is ${MAX_SEARCH_LENGTH} characters.`);
+  }
+  return search;
+};
+
+const optionalLimit = (value: unknown): number => {
+  if (value === undefined || value === null) return DEFAULT_LIST_LIMIT;
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > MAX_LIST_LIMIT
+  ) {
+    throw new ToolError(`"limit" must be a whole number from 1 to ${MAX_LIST_LIMIT}.`);
   }
   return value;
 };
@@ -209,32 +257,30 @@ const loadCompletion = async (ctx: ToolContext, todoId: string, date: string) =>
   return data ?? null;
 };
 
+// The first days, from `from` on, that a repeating to-do falls on. `taken`
+// leaves out days that are already done or were moved away.
+const nextDays = (
+  row: Row,
+  from: string,
+  count: number,
+  taken: (date: string) => boolean = () => false
+): string[] => {
+  const found: string[] = [];
+  if (!describeRepeat(row.repeat_frequency)) return found;
+  for (let i = 0; i < NEXT_DAY_SEARCH_DAYS && found.length < count; i++) {
+    const date = addDays(from, i);
+    if (occursOn(row, date) && !taken(date)) found.push(date);
+  }
+  return found;
+};
+
 // ---------- list_todos ----------
 
 export const listTodos = async (ctx: ToolContext, rawArgs: unknown) => {
   const args = readArgs(rawArgs, ['search', 'from', 'to', 'limit']);
 
-  let search = '';
-  if (args.search !== undefined && args.search !== null) {
-    if (typeof args.search !== 'string') throw new ToolError('"search" must be text.');
-    search = args.search.trim().toLowerCase();
-    if (search.length > MAX_SEARCH_LENGTH) {
-      throw new ToolError(`"search" is too long; the limit is ${MAX_SEARCH_LENGTH} characters.`);
-    }
-  }
-
-  let limit = DEFAULT_LIST_LIMIT;
-  if (args.limit !== undefined && args.limit !== null) {
-    if (
-      typeof args.limit !== 'number' ||
-      !Number.isInteger(args.limit) ||
-      args.limit < 1 ||
-      args.limit > MAX_LIST_LIMIT
-    ) {
-      throw new ToolError(`"limit" must be a whole number from 1 to ${MAX_LIST_LIMIT}.`);
-    }
-    limit = args.limit;
-  }
+  const search = optionalSearch(args.search);
+  const limit = optionalLimit(args.limit);
 
   const today = todayIn(ctx.timeZone, nowOf(ctx));
   let from = optionalDate(args.from, 'from');
@@ -410,9 +456,18 @@ export const listTodos = async (ctx: ToolContext, rawArgs: unknown) => {
 // ---------- add_todo ----------
 
 export const addTodo = async (ctx: ToolContext, rawArgs: unknown) => {
-  const args = readArgs(rawArgs, ['title', 'notes', 'due_date']);
+  const args = readArgs(rawArgs, ['title', 'notes', 'due_date', 'repeat']);
   const title = requiredText(args.title, 'title', MAX_TASK_LENGTH);
   const dueDate = optionalDate(args.due_date, 'due_date');
+  const repeat =
+    args.repeat === undefined || args.repeat === null
+      ? null
+      : requiredRepeat(args.repeat, 'repeat');
+  if (repeat && !dueDate) {
+    throw new ToolError(
+      'A repeating to-do needs "due_date": the first day it is due, which the repeat starts from.'
+    );
+  }
 
   let notes: string | null = null;
   if (args.notes !== undefined && args.notes !== null) {
@@ -428,6 +483,8 @@ export const addTodo = async (ctx: ToolContext, rawArgs: unknown) => {
   // With a date the to-do goes on that day's card. Without one it goes to the
   // Task Bank, the app's list for to-dos with no day. The app stamps a Task
   // Bank row with the day before the week on screen; the stamp is never shown.
+  // With a repeat the row ends up as the app leaves it after adding a to-do
+  // and then picking a schedule from its Repeat menu.
   const today = todayIn(ctx.timeZone, nowOf(ctx));
   const row = {
     user_id: ctx.userId,
@@ -436,10 +493,26 @@ export const addTodo = async (ctx: ToolContext, rawArgs: unknown) => {
     actual_date: actualDateValue(dueDate ?? addDays(today, -1)),
     completed: false,
     ...(notes ? { notes } : {}),
+    ...(repeat ? { recurring: true, repeat_frequency: repeat } : {}),
   };
 
   const { data, error } = await ctx.db.from('todos').insert([row]).select().single();
   if (error || !data) fail('add the to-do', error);
+
+  if (repeat && dueDate) {
+    const days = nextDays(data, dueDate, NEXT_DAYS_SHOWN);
+    return {
+      id: data.id,
+      title: titleOf(data),
+      repeats: repeat,
+      repeats_text: describeRepeat(repeat),
+      starts: dueDate,
+      next_days: days.map((date) => ({ id: formatId(data.id, date), due_date: date })),
+      status: 'open',
+      ...(data.notes ? { notes: data.notes } : {}),
+      note: 'This to-do repeats. Each day has its own id, the id followed by _YYYY-MM-DD; use that form to complete or move one day.',
+    };
+  }
 
   return {
     id: data.id,
@@ -794,6 +867,183 @@ export const moveTodos = async (ctx: ToolContext, rawArgs: unknown) => {
     not_moved_count: notMoved.length,
     moved,
     not_moved: notMoved,
+  };
+};
+
+// ---------- list_repeating ----------
+
+// Every repeating to-do with its schedule, however far off its next day is.
+// list_todos only shows the days inside its date range.
+export const listRepeating = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['search', 'limit']);
+  const search = optionalSearch(args.search);
+  const limit = optionalLimit(args.limit);
+  const today = todayIn(ctx.timeZone, nowOf(ctx));
+
+  const [templateRows, completions] = await Promise.all([
+    fetchAll(
+      () =>
+        ctx.db
+          .from('todos')
+          .select('*')
+          .eq('user_id', ctx.userId)
+          .is('parent_task_id', null)
+          .eq('recurring', true)
+          .order('id'),
+      'load repeating to-dos'
+    ),
+    fetchAll(
+      () =>
+        ctx.db
+          .from('recurring_completions')
+          .select('*')
+          .eq('user_id', ctx.userId)
+          .gte('completion_date', today)
+          .order('id'),
+      'load completed days'
+    ),
+  ]);
+
+  const taken = new Set<string>();
+  for (const c of completions) taken.add(`${c.todo_id}|${String(c.completion_date)}`);
+
+  let entries = templateRows.filter(isRepeating).map((row) => {
+    const starts = dateOf(row);
+    const [next] = nextDays(row, starts > today ? starts : today, 1, (date) =>
+      taken.has(`${row.id}|${date}`)
+    );
+    return {
+      row,
+      item: {
+        id: row.id,
+        title: titleOf(row),
+        repeats: row.repeat_frequency,
+        repeats_text: describeRepeat(row.repeat_frequency),
+        starts,
+        next_date: next ?? null,
+        ...(next ? { next_id: formatId(row.id, next) } : {}),
+        ...(row.notes ? { notes: row.notes } : {}),
+        ...(row.url ? { url: row.url } : {}),
+        ...(row.person_tag === BIRTHDAY_TAG ? { birthday: true } : {}),
+      },
+    };
+  });
+
+  if (search) {
+    const has = (value: unknown) =>
+      typeof value === 'string' && value.toLowerCase().includes(search);
+    entries = entries.filter(({ item }) => has(item.title) || has(item.notes));
+  }
+  // Soonest first; a to-do with no day ahead goes last
+  entries.sort((a, b) => {
+    const nextA = a.item.next_date ?? '9999';
+    const nextB = b.item.next_date ?? '9999';
+    return nextA.localeCompare(nextB) || bySortOrder(a.row, b.row);
+  });
+
+  const total = entries.length;
+  return {
+    today,
+    note: 'next_date is the next day, today included, that is not yet done. Use next_id to complete or move that day, or in set_repeat to change the schedule.',
+    total_matching: total,
+    returned: Math.min(total, limit),
+    ...(total > limit ? { truncated: true } : {}),
+    repeating: entries.slice(0, limit).map((entry) => entry.item),
+  };
+};
+
+// ---------- set_repeat ----------
+
+// The app's Repeat menu: makes a to-do repeat, or changes how a repeating one
+// repeats. Either way the app writes the schedule and starts it on the day
+// card the menu was opened from.
+export const setRepeat = async (ctx: ToolContext, rawArgs: unknown) => {
+  const args = readArgs(rawArgs, ['id', 'repeat']);
+  const ref = parseItemId(args.id, 'id');
+  const repeat = requiredRepeat(args.repeat, 'repeat');
+
+  const row = await loadTodo(ctx, ref.uuid);
+  if (!row) throw notFound(args.id);
+  if (row.parent_task_id) {
+    throw new ToolError(
+      'That id is a sub-item. A sub-item follows the to-do above it; set the repeat on that to-do.'
+    );
+  }
+  if (row.day === TASK_BANK) {
+    throw new ToolError(
+      'That to-do is in the Task Bank, so it has no day for a repeat to start from. Give it a date with change_date first, then set the repeat.'
+    );
+  }
+  if (row.person_tag === BIRTHDAY_TAG) {
+    throw new ToolError(
+      "That is a birthday to-do, which the app's People screen keeps on the person's birthday every year. Change the birthday there instead."
+    );
+  }
+
+  const wasRepeating = isRepeating(row);
+  let starts: string;
+  if (wasRepeating) {
+    if (!ref.date) throw needsDay('to-do');
+    if (!occursOn(row, ref.date)) throw notOnThatDay(ref.date);
+    const existing = await loadCompletion(ctx, row.id, ref.date);
+    if (existing?.skipped) throw movedAway(ref.date);
+    starts = ref.date;
+  } else {
+    if (ref.date) throw dayNotExpected(row.id);
+    starts = dateOf(row);
+  }
+
+  const previous = wasRepeating ? row.repeat_frequency : null;
+  const unchanged = wasRepeating && previous === repeat && dateOf(row) === starts;
+  const updated = { ...row, recurring: true, repeat_frequency: repeat, actual_date: starts };
+
+  if (!unchanged) {
+    const { data, error } = await ctx.db
+      .from('todos')
+      .update({
+        recurring: true,
+        repeat_frequency: repeat,
+        actual_date: actualDateValue(starts),
+      })
+      .eq('id', row.id)
+      .eq('user_id', ctx.userId)
+      .select('id');
+    if (error) fail('set the repeat', error);
+    if (!data || data.length === 0) throw notFound(args.id);
+  }
+
+  // The coming days, leaving out any already done or moved away
+  const today = todayIn(ctx.timeZone, nowOf(ctx));
+  const from = starts > today ? starts : today;
+  const taken = new Set<string>();
+  if (wasRepeating) {
+    const { data, error } = await ctx.db
+      .from('recurring_completions')
+      .select('*')
+      .eq('user_id', ctx.userId)
+      .eq('todo_id', row.id)
+      .gte('completion_date', from);
+    // The repeat is already saved; a failed read here only means nothing is left out
+    if (!error) for (const c of data || []) taken.add(String(c.completion_date));
+  }
+  const days = nextDays(updated, from, NEXT_DAYS_SHOWN, (date) => taken.has(date));
+  const movedStart = wasRepeating && dateOf(row) !== starts;
+  return {
+    id: row.id,
+    title: titleOf(row),
+    repeats: repeat,
+    repeats_text: describeRepeat(repeat),
+    ...(previous ? { previous_repeats: previous } : {}),
+    starts,
+    next_days: days.map((date) => ({ id: formatId(row.id, date), due_date: date })),
+    ...(unchanged ? { unchanged: true } : {}),
+    note: !wasRepeating
+      ? 'This to-do now repeats. Each day has its own id, the id followed by _YYYY-MM-DD; use that form to complete or move one day.'
+      : unchanged
+        ? 'It already repeats this way from that day, so nothing changed.'
+        : movedStart
+          ? `The schedule now starts on ${starts}, as it does in the app. Days before that no longer show; next_days lists the coming open ones.`
+          : 'The schedule changed; next_days lists the coming open days.',
   };
 };
 

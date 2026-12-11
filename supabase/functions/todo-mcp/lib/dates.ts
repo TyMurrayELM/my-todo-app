@@ -116,6 +116,58 @@ export const parseCustomFrequency = (frequency: unknown): CustomFrequency | null
 
 export const dayCodes = (days: number[]): string => days.map((i) => DAY_CODES[i]).join(',');
 
+// The schedules on the app's Repeat menu, as the app stores them in
+// repeat_frequency, each with a plain description.
+const REPEAT_PRESETS: Record<string, string> = {
+  daily: 'Repeats every day',
+  'every-other-day': 'Repeats every other day',
+  weekdays: 'Repeats Monday to Friday',
+  weekly: 'Repeats every week',
+  'bi-weekly': 'Repeats every 2 weeks',
+  monthly: 'Repeats every month on the same day',
+  'first-of-month': 'Repeats on the 1st of each month',
+};
+
+export const REPEAT_PRESET_IDS = Object.keys(REPEAT_PRESETS);
+
+const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// Turns what a caller wrote into the exact string the app would store: a menu
+// schedule, or a custom one in the form the app's picker builds ('every:3:days',
+// 'days:MO,WE,FR' with the days in week order). Null when it is neither.
+export const normalizeRepeat = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (Object.hasOwn(REPEAT_PRESETS, text.toLowerCase())) return text.toLowerCase();
+
+  const interval = /^every:(\d{1,3}):(days|weeks|months|years)$/i.exec(text);
+  if (interval) {
+    const built = `every:${Number(interval[1])}:${interval[2].toLowerCase()}`;
+    return parseCustomFrequency(built) ? built : null;
+  }
+
+  if (/^days:[a-z]{2}(,[a-z]{2})*$/i.test(text)) {
+    const custom = parseCustomFrequency(`days:${text.slice('days:'.length).toUpperCase()}`);
+    return custom && custom.kind === 'weekdays' ? `days:${dayCodes(custom.days)}` : null;
+  }
+
+  return null;
+};
+
+// A schedule in words. Custom ones read the same as the app's own
+// describeCustomFrequency. Null when the string is not a schedule.
+export const describeRepeat = (frequency: unknown): string | null => {
+  if (typeof frequency !== 'string') return null;
+  if (Object.hasOwn(REPEAT_PRESETS, frequency)) return REPEAT_PRESETS[frequency];
+  const custom = parseCustomFrequency(frequency);
+  if (!custom) return null;
+  if (custom.kind === 'interval') {
+    const unit = custom.n === 1 ? custom.unit.slice(0, -1) : custom.unit;
+    return `Repeats every ${custom.n === 1 ? '' : `${custom.n} `}${unit}`;
+  }
+  return `Repeats on ${custom.days.map((i) => DAY_SHORT_NAMES[i]).join(', ')}`;
+};
+
 const daysInMonth = (date: Date): number =>
   new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
 
