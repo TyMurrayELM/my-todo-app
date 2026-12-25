@@ -8,7 +8,7 @@ import {
   getISOStringForLocalDate,
 } from '../lib/dates';
 import { groupTodosByDay } from '../lib/groupTodosByDay';
-import { rolloverPlan } from '../lib/rollover';
+import { rolloverPlan, rolloverUpdates } from '../lib/rollover';
 import { log, logError } from '../lib/log';
 import { MAX_TASK_LENGTH, MAX_NOTES_LENGTH, MAX_URL_LENGTH } from '../lib/constants';
 
@@ -90,10 +90,10 @@ export function useTodos({
     if (!plan) return null;
     const key = `${userId}|${plan.before}`;
     if (rolloverRef.current.key === key) return rolloverRef.current.run;
-    const run = (async () => {
-      const { error } = await supabase
-        .from('todos')
-        .update(plan.values)
+    // The rows the rule covers; an update repeats the checks, so a to-do that
+    // was finished a moment ago on another device is left alone.
+    const covered = (query) =>
+      query
         .eq('user_id', userId)
         .is('parent_task_id', null)
         .eq('recurring', false)
@@ -101,6 +101,16 @@ export function useTodos({
         .neq('day', 'TASK_BANK')
         .gte('actual_date', plan.from)
         .lt('actual_date', plan.before);
+    const run = (async () => {
+      const found = await covered(supabase.from('todos').select('*'));
+      const results = found.error
+        ? [found]
+        : await Promise.all(
+            rolloverUpdates(found.data || [], plan).map(({ ids, values }) =>
+              covered(supabase.from('todos').update(values)).in('id', ids)
+            )
+          );
+      const error = results.find((r) => r.error)?.error;
       if (error) {
         logError('Error moving unfinished todos to today:', error);
         if (rolloverRef.current.key === key) rolloverRef.current = { key: null, run: null };

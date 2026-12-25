@@ -12,6 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import { isValidUrl, formatCompletionTime } from '../lib/utils';
+import { formatCarriedFrom } from '../lib/rollover';
 import RecurringIndicator from './RecurringIndicator';
 import RepeatMenu from './RepeatMenu';
 import MoveMenu from './MoveMenu';
@@ -273,6 +274,16 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
             )}
             {!bulkMode && (
               <div className="flex items-center gap-1 flex-shrink-0">
+                {task.carriedFrom && !visuallyCompleted && (
+                  <span
+                    title="Not finished that day, so it moved forward"
+                    className={`text-[10px] whitespace-nowrap ${
+                      isDarkBackground ? 'text-white/60' : 'text-gray-500'
+                    }`}
+                  >
+                    from {formatCarriedFrom(task.carriedFrom)}
+                  </span>
+                )}
                 {hasSubItems && (
                   <span
                     className={`text-xs ${isDarkBackground ? 'text-white/60' : 'text-gray-400'}`}

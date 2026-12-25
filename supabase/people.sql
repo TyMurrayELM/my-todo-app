@@ -218,3 +218,10 @@ create policy "person-files: delete own" on storage.objects
 -- each piece is moved onto the list from the person's profile.
 alter table public.people
   add column if not exists teams text[] not null default '{}';
+
+-- 15. The day an unfinished to-do was carried from (added 2026-12-25) ------------
+-- Unfinished one-time to-dos move to today (src/lib/rollover.js). This keeps the
+-- day they were first left open, shown as "from Dec 24" beside them. Without it
+-- they still move, with no label.
+alter table public.todos
+  add column if not exists rolled_from date;

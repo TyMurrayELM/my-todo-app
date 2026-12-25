@@ -1,5 +1,6 @@
 import { getLocalDateString, parseUTCDateAsLocal, shouldShowOnDate } from './dates';
 import { log } from './log';
+import { carriedFrom } from './rollover';
 
 // Pure core of fetchTodos: takes raw DB rows and the week being viewed,
 // returns the tasks grouped by day card. Recurring tasks become per-date
@@ -144,6 +145,7 @@ export function groupTodosByDay({ todos, completions, subItemCompletions, days, 
             isRecurringInstance: false,
             sortOrder: todo.sort_order ?? null,
             personId: todo.person_id ?? null,
+            carriedFrom: carriedFrom(todo),
           });
           break;
         }

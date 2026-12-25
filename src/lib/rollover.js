@@ -1,4 +1,9 @@
-import { DAY_NAMES, getISOStringForLocalDate, getLocalDateString } from './dates';
+import {
+  DAY_NAMES,
+  getISOStringForLocalDate,
+  getLocalDateString,
+  parseUTCDateAsLocal,
+} from './dates';
 
 // Unfinished one-time to-dos follow the owner: when the app loads on a new
 // day, any still open from an earlier day move to today. Repeating to-dos, the
@@ -22,4 +27,37 @@ export const rolloverPlan = (today = new Date()) => {
       actual_date: getISOStringForLocalDate(today),
     },
   };
+};
+
+// The updates that carry these rows to today: a list of { ids, values }. Each
+// keeps the day it was first left open in rolled_from; a row that already has
+// one keeps it, however many days it is carried. Rows without the column (its
+// SQL not run yet: section 15 of supabase/people.sql) just move.
+export const rolloverUpdates = (rows, plan) => {
+  const groups = new Map();
+  rows.forEach((row) => {
+    const firstDay = row.rolled_from === null ? row.actual_date.slice(0, 10) : '';
+    groups.set(firstDay, [...(groups.get(firstDay) || []), row.id]);
+  });
+  return [...groups].map(([firstDay, ids]) => ({
+    ids,
+    values: firstDay ? { ...plan.values, rolled_from: firstDay } : plan.values,
+  }));
+};
+
+// The earlier day (YYYY-MM-DD) a one-time to-do was carried from, or null.
+// Nothing to say once it has been put back on that day or before it.
+export const carriedFrom = (row) => {
+  const from = row.rolled_from?.slice(0, 10);
+  return from && from < row.actual_date.slice(0, 10) ? from : null;
+};
+
+// "Dec 24", with the year once it is not this one: "Dec 24, 2026"
+export const formatCarriedFrom = (dateStr, today = new Date()) => {
+  const date = parseUTCDateAsLocal(dateStr);
+  return date.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(date.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
+  });
 };
