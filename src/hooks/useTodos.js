@@ -8,6 +8,7 @@ import {
   getISOStringForLocalDate,
 } from '../lib/dates';
 import { groupTodosByDay } from '../lib/groupTodosByDay';
+import { rolloverPlan } from '../lib/rollover';
 import { log, logError } from '../lib/log';
 import { MAX_TASK_LENGTH, MAX_NOTES_LENGTH, MAX_URL_LENGTH } from '../lib/constants';
 
@@ -79,6 +80,36 @@ export function useTodos({
     return pending ? await pending : subItemId;
   };
 
+  // Moves unfinished one-time to-dos from earlier days onto today (the rule is
+  // in lib/rollover.js). Runs once per user and day while the app is open;
+  // loads that overlap wait for the same run. A failure never blocks the load:
+  // the to-dos stay on their old day and the next load tries again.
+  const rolloverRef = useRef({ key: null, run: null });
+  const rollOverUnfinished = useCallback((userId) => {
+    const plan = rolloverPlan();
+    if (!plan) return null;
+    const key = `${userId}|${plan.before}`;
+    if (rolloverRef.current.key === key) return rolloverRef.current.run;
+    const run = (async () => {
+      const { error } = await supabase
+        .from('todos')
+        .update(plan.values)
+        .eq('user_id', userId)
+        .is('parent_task_id', null)
+        .eq('recurring', false)
+        .eq('completed', false)
+        .neq('day', 'TASK_BANK')
+        .gte('actual_date', plan.from)
+        .lt('actual_date', plan.before);
+      if (error) {
+        logError('Error moving unfinished todos to today:', error);
+        if (rolloverRef.current.key === key) rolloverRef.current = { key: null, run: null };
+      }
+    })();
+    rolloverRef.current = { key, run };
+    return run;
+  }, []);
+
   const fetchTodos = useCallback(async () => {
     if (!session || isNavigating) return;
 
@@ -95,6 +126,9 @@ export function useTodos({
 
     setIsLoading(true);
     setFetchError(null);
+
+    await rollOverUnfinished(session.user.id);
+    if (!isCurrent()) return; // superseded by a newer fetch
 
     const start = getDateForDay(0);
     const end = getDateForDay(6);
@@ -188,7 +222,7 @@ export function useTodos({
     loadedOnceRef.current = true;
     setTasks(todosByDay);
     setIsLoading(false);
-  }, [session, isNavigating, days, getDateForDay]);
+  }, [session, isNavigating, days, getDateForDay, rollOverUnfinished]);
 
   const fetchTodosRef = useRef(fetchTodos);
   useEffect(() => {
@@ -966,7 +1000,9 @@ export function useTodos({
   // (a recurring task's instances share their sub-items).
   const updateSubItemNotes = async (subItemId, day, notes) => {
     if (notes && (typeof notes !== 'string' || notes.length > MAX_NOTES_LENGTH)) return;
-    const parentTask = tasks[day]?.find((task) => task.subItems?.some((sub) => sub.id === subItemId));
+    const parentTask = tasks[day]?.find((task) =>
+      task.subItems?.some((sub) => sub.id === subItemId)
+    );
     if (!parentTask) return;
     const oldNotes = parentTask.subItems.find((sub) => sub.id === subItemId)?.notes ?? null;
     const value = notes && notes.trim() ? notes : null;
@@ -981,7 +1017,9 @@ export function useTodos({
                   task.subItems?.some((sub) => ids.includes(sub.id))
                     ? {
                         ...task,
-                        subItems: task.subItems.map((sub) => (ids.includes(sub.id) ? { ...sub, notes: v } : sub)),
+                        subItems: task.subItems.map((sub) =>
+                          ids.includes(sub.id) ? { ...sub, notes: v } : sub
+                        ),
                       }
                     : task
                 )
