@@ -9,6 +9,7 @@ import { usePeople } from './hooks/usePeople';
 import PeopleView from './components/PeopleView';
 import { useWorkouts } from './hooks/useWorkouts';
 import WorkoutsView from './components/WorkoutsView';
+import { isDone } from './lib/workouts';
 import { AppProvider } from './components/AppContext';
 import NoteModal from './components/NoteModal';
 import UrlModal from './components/UrlModal';
@@ -229,6 +230,7 @@ function App() {
   } = useTodos({ session, days, currentDate, isNavigating, getDateForDay, clearBulkSelection });
   const peopleData = usePeople(session);
   const workouts = useWorkouts(session);
+  const workoutDone = workouts.loaded && isDone(workouts.byDay[getLocalDateString(new Date())]);
   const openPerson = useCallback((personId) => {
     setOpenPersonId(personId);
     setView('people');
@@ -646,9 +648,13 @@ function App() {
               {workouts.hasAccess && view === 'tasks' && (
                 <button
                   onClick={showWorkouts}
-                  className="text-gray-500 hover:text-gray-700 px-1 py-2"
-                  title="Workouts"
-                  aria-label="Workouts"
+                  className={`px-1 py-2 ${
+                    workoutDone
+                      ? 'text-emerald-600 hover:text-emerald-700'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                  title={workoutDone ? 'Workouts (done today)' : 'Workouts'}
+                  aria-label={workoutDone ? 'Workouts (done today)' : 'Workouts'}
                 >
                   <Dumbbell size={20} />
                 </button>
