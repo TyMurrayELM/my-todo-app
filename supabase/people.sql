@@ -225,3 +225,45 @@ alter table public.people
 -- they still move, with no label.
 alter table public.todos
   add column if not exists rolled_from date;
+
+-- 16. Workouts (added 2026-12-26) ------------------------------------------------
+-- One row per day. Only accounts listed in workout_access have the screen; the
+-- policies refuse everyone else. `parts` holds keys from src/lib/workouts.js,
+-- like {"BIS", "TRIS"}. A row with only a note ("Sick") is not a workout.
+create table if not exists public.workout_access (
+  user_id uuid primary key references auth.users (id) on delete cascade
+);
+alter table public.workout_access enable row level security;
+drop policy if exists "workout_access: read own row" on public.workout_access;
+create policy "workout_access: read own row" on public.workout_access
+  for select using (user_id = auth.uid());
+
+-- >>> Put the Google address you sign in to tabs.day with here, then run. <<<
+insert into public.workout_access (user_id)
+select id from auth.users where email = 'YOUR_GOOGLE_EMAIL_HERE'
+on conflict do nothing;
+
+create table if not exists public.workout_days (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  day date not null,
+  parts text[] not null default '{}' check (cardinality(parts) <= 20),
+  note text check (char_length(note) <= 500),
+  cardio_min numeric(4, 1) check (cardio_min > 0),
+  plunge_min numeric(4, 1) check (plunge_min > 0),
+  sauna_min numeric(4, 1) check (sauna_min > 0),
+  hang_min numeric(4, 1) check (hang_min > 0),
+  created_at timestamptz not null default now(),
+  primary key (user_id, day)
+);
+alter table public.workout_days enable row level security;
+drop policy if exists "workout_days: own rows, Workouts access only" on public.workout_days;
+create policy "workout_days: own rows, Workouts access only" on public.workout_days
+  for all
+  using (
+    user_id = auth.uid()
+    and exists (select 1 from public.workout_access a where a.user_id = auth.uid())
+  )
+  with check (
+    user_id = auth.uid()
+    and exists (select 1 from public.workout_access a where a.user_id = auth.uid())
+  );

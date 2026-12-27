@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ArrowLeft, ArrowRight, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Users, Dumbbell } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { DAY_NAMES, getLocalDateString } from './lib/dates';
 import ThemeSelector from './components/ThemeSelector';
@@ -7,6 +7,8 @@ import DaySection from './components/DaySection';
 import { useTodos, WEEK_CACHE_KEY } from './hooks/useTodos';
 import { usePeople } from './hooks/usePeople';
 import PeopleView from './components/PeopleView';
+import { useWorkouts } from './hooks/useWorkouts';
+import WorkoutsView from './components/WorkoutsView';
 import { AppProvider } from './components/AppContext';
 import NoteModal from './components/NoteModal';
 import UrlModal from './components/UrlModal';
@@ -59,13 +61,15 @@ function App() {
 
   const [editingTaskId, setEditingTaskId] = useState(null);
 
-  // Which screen is up: the week's tasks, or People (relationship notes and
-  // reminders; only for accounts given access, see hooks/usePeople.js)
+  // Which screen is up: the week's tasks, People (relationship notes and
+  // reminders) or Workouts. The last two are only for accounts given access,
+  // see hooks/usePeople.js and hooks/useWorkouts.js.
   // Kept for the tab (sessionStorage), so a refresh stays on People and on the
   // person that was open; a freshly opened app starts on the tasks.
-  const [view, setView] = useState(() =>
-    sessionStorage.getItem('tabsView') === 'people' ? 'people' : 'tasks'
-  );
+  const [view, setView] = useState(() => {
+    const saved = sessionStorage.getItem('tabsView');
+    return ['people', 'workouts'].includes(saved) ? saved : 'tasks';
+  });
   const [openPersonId, setOpenPersonId] = useState(
     () => sessionStorage.getItem('tabsOpenPerson') || null
   );
@@ -224,6 +228,7 @@ function App() {
     bulkDeleteTasks: bulkDelete,
   } = useTodos({ session, days, currentDate, isNavigating, getDateForDay, clearBulkSelection });
   const peopleData = usePeople(session);
+  const workouts = useWorkouts(session);
   const openPerson = useCallback((personId) => {
     setOpenPersonId(personId);
     setView('people');
@@ -240,6 +245,11 @@ function App() {
     setOpenPersonId(null);
     setView('people');
     peopleData.reload(); // tasks checked off since the last look count as contact
+    window.scrollTo(0, 0);
+  };
+  const showWorkouts = () => {
+    setView('workouts');
+    workouts.reload(); // days logged on another device since the last look
     window.scrollTo(0, 0);
   };
   useEffect(() => {
@@ -580,7 +590,7 @@ function App() {
             </div>
           )}
           <div className="max-w-md mx-auto relative h-full flex items-center justify-between px-4">
-            {view === 'people' ? (
+            {view !== 'tasks' ? (
               <button
                 onClick={showTasks}
                 className="flex items-center gap-1 text-sm font-medium text-gray-500 hover:text-gray-700"
@@ -633,10 +643,20 @@ function App() {
             </div>
 
             <div className="flex items-center">
+              {workouts.hasAccess && view === 'tasks' && (
+                <button
+                  onClick={showWorkouts}
+                  className="text-gray-500 hover:text-gray-700 px-1 py-2"
+                  title="Workouts"
+                  aria-label="Workouts"
+                >
+                  <Dumbbell size={20} />
+                </button>
+              )}
               {peopleData.hasAccess && view === 'tasks' && (
                 <button
                   onClick={showPeople}
-                  className="text-gray-500 hover:text-gray-700 p-2"
+                  className="text-gray-500 hover:text-gray-700 px-1 py-2"
                   title="People"
                   aria-label="People"
                 >
@@ -677,6 +697,10 @@ function App() {
                 window.scrollTo(0, 0);
               }}
             />
+          </div>
+        ) : view === 'workouts' && workouts.hasAccess ? (
+          <div className="pt-20 px-4">
+            <WorkoutsView workouts={workouts} colorTheme={colorTheme} />
           </div>
         ) : (
           <div className="pt-16 px-4">
