@@ -15,6 +15,31 @@ import { MAX_TASK_LENGTH, MAX_NOTES_LENGTH, MAX_URL_LENGTH } from '../lib/consta
 // localStorage key of the saved copy of the week (cleared on sign-out)
 export const WEEK_CACHE_KEY = 'todoWeekCache';
 
+// How long a deleted task can be brought back
+const UNDO_MS = 6000;
+// The delete waiting for Undo ({ id, user, until }), kept on the device so it
+// still happens if the app is closed before it reached the database
+const HELD_DELETE_KEY = 'todoHeldDelete';
+const writeHeldDelete = (value) => {
+  try {
+    if (value) localStorage.setItem(HELD_DELETE_KEY, JSON.stringify(value));
+    else localStorage.removeItem(HELD_DELETE_KEY);
+  } catch {
+    // blocked storage: the delete still runs when the time is up
+  }
+};
+const readHeldDelete = () => {
+  try {
+    return JSON.parse(localStorage.getItem(HELD_DELETE_KEY) || 'null');
+  } catch {
+    return null;
+  }
+};
+const deleteRow = async ({ id, user }) => {
+  const { error } = await supabase.from('todos').delete().eq('id', id).eq('user_id', user);
+  return error;
+};
+
 // Owns the week's task data and every Supabase read/write. UI-only state
 // (day selection, bulk-mode selection, editing/input state, modals) stays
 // in App; bulk actions receive explicit task-id lists and report UI resets
@@ -42,6 +67,11 @@ export function useTodos({
   // update is rolled back; auto-dismisses.
   const [saveError, setSaveError] = useState(null);
   const saveErrorTimeoutRef = useRef(null);
+  // The deleted task that Undo can still bring back. Its row stays in the
+  // database until then; hiddenIds keeps it off the screen meanwhile.
+  const [heldDelete, setHeldDelete] = useState(null);
+  const heldDeleteRef = useRef(null);
+  const hiddenIdsRef = useRef(new Set());
 
   const reportSaveError = (message) => {
     setSaveError(message);
@@ -137,6 +167,15 @@ export function useTodos({
     setIsLoading(true);
     setFetchError(null);
 
+    // A delete the app was closed on before it reached the database
+    const leftover = readHeldDelete();
+    if (leftover?.user === session.user.id && leftover.until <= Date.now()) {
+      hiddenIdsRef.current.add(leftover.id);
+      const error = await deleteRow(leftover);
+      if (error) logError('Error finishing a delete:', error);
+      else if (readHeldDelete()?.id === leftover.id) writeHeldDelete(null);
+    }
+
     await rollOverUnfinished(session.user.id);
     if (!isCurrent()) return; // superseded by a newer fetch
 
@@ -216,7 +255,9 @@ export function useTodos({
     }
 
     // Combine parent tasks and sub-items
-    const allTodos = [...parentTodos, ...subItemTodos];
+    const allTodos = [...parentTodos, ...subItemTodos].filter(
+      (t) => !hiddenIdsRef.current.has(t.id)
+    );
     log('Fetched todos:', allTodos);
 
     const todosByDay = groupTodosByDay({
@@ -238,6 +279,34 @@ export function useTodos({
   useEffect(() => {
     fetchTodosRef.current = fetchTodos;
   });
+
+  // Send the waiting delete to the database: when the Undo time is up, when
+  // another task is deleted, or when the app is left.
+  const commitDelete = useCallback(async () => {
+    const held = heldDeleteRef.current;
+    if (!held) return;
+    clearTimeout(held.timer);
+    heldDeleteRef.current = null;
+    setHeldDelete(null);
+    writeHeldDelete({ id: held.id, user: held.user, until: 0 });
+    const error = await deleteRow(held);
+    // Closing the app can cut the request off: leave it for the next load
+    if (error && document.hidden) return;
+    if (readHeldDelete()?.id === held.id) writeHeldDelete(null);
+    if (error) {
+      logError('Error deleting todo:', error);
+      reportSaveError("Couldn't delete task");
+      hiddenIdsRef.current.delete(held.id);
+      await fetchTodosRef.current(); // put the task back
+    }
+  }, []);
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden) commitDelete();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [commitDelete]);
 
   // `tasks` is keyed by day name, so when the viewed week changes the old
   // lists would sit under the new dates until the fetch lands. Before the
@@ -1287,22 +1356,40 @@ export function useTodos({
       }));
     }
 
-    // Sync to database
-    try {
-      const { error } = await supabase
-        .from('todos')
-        .delete()
-        .eq('id', actualId)
-        .eq('user_id', session.user.id);
+    // The database delete waits out the Undo bar
+    commitDelete(); // one Undo at a time: an earlier delete goes through now
+    const held = {
+      id: actualId,
+      user: session.user.id,
+      task,
+      day,
+      date: viewDatesRef.current?.[day], // undefined for the Task Bank
+    };
+    hiddenIdsRef.current.add(actualId);
+    writeHeldDelete({ id: held.id, user: held.user, until: Date.now() + UNDO_MS });
+    held.timer = setTimeout(commitDelete, UNDO_MS);
+    heldDeleteRef.current = held;
+    setHeldDelete(held);
+  };
 
-      if (error) throw error;
-    } catch (error) {
-      logError('Error deleting todo:', error);
-      reportSaveError("Couldn't delete task");
-      // Recurring deletes touch every day, so a local revert can't
-      // reconstruct the optimistic removal — refetch instead.
-      await fetchTodos();
+  const undoDelete = () => {
+    const held = heldDeleteRef.current;
+    if (!held) return;
+    clearTimeout(held.timer);
+    heldDeleteRef.current = null;
+    setHeldDelete(null);
+    hiddenIdsRef.current.delete(held.id);
+    writeHeldDelete(null);
+    // Back at once if its day is still on screen; the reload brings the rest
+    // (every day of a repeating task, or the right week)
+    if (!held.task.recurring && viewDatesRef.current?.[held.day] === held.date) {
+      setTasks((prev) =>
+        prev[held.day].some((t) => t.id === held.task.id)
+          ? prev
+          : { ...prev, [held.day]: [...prev[held.day], held.task] }
+      );
     }
+    fetchTodos();
   };
 
   const repeatTask = useCallback(
@@ -1588,6 +1675,9 @@ export function useTodos({
     addTask,
     toggleTask,
     deleteTask,
+    heldDelete,
+    undoDelete,
+    commitDelete,
     moveTask,
     reorderTasks,
     reorderSubItems,

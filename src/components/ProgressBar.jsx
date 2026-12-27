@@ -1,6 +1,6 @@
 import { calculateProgress } from '../lib/utils';
 
-export default function ProgressBar({ dayTasks, isDark, gradient }) {
+export default function ProgressBar({ dayTasks, isDark, isStrong = false, gradient }) {
   const { percentage, completed, total } = calculateProgress(dayTasks);
   const isDarkBackground = isDark;
 
@@ -19,7 +19,7 @@ export default function ProgressBar({ dayTasks, isDark, gradient }) {
         </span>
       </div>
       <div
-        className={`w-full h-2 rounded-full ${isDarkBackground ? 'bg-white/20' : 'bg-gray-200'} overflow-hidden`}
+        className={`w-full h-2 rounded-full ${isDarkBackground ? 'bg-white/20' : isStrong ? 'bg-white/40' : 'bg-gray-200'} overflow-hidden`}
       >
         <div
           className="h-full transition-all duration-500 ease-out rounded-full"

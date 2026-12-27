@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react';
+import { MAX_NOTES_LENGTH } from '../lib/constants';
+import LengthNote from './LengthNote';
 
 export default function NoteModal({ task, day, onClose, updateTaskNotes }) {
   const [localNote, setLocalNote] = useState(task?.notes || '');
@@ -33,16 +35,18 @@ export default function NoteModal({ task, day, onClose, updateTaskNotes }) {
           rows="6"
           autoFocus
         />
+        <LengthNote text={localNote} max={MAX_NOTES_LENGTH} />
         <div className="flex justify-end gap-3 mt-4">
           <button onClick={onClose} className="px-4 py-2 text-gray-600 hover:text-gray-800">
             Cancel
           </button>
           <button
+            disabled={localNote.length > MAX_NOTES_LENGTH}
             onClick={() => {
               updateTaskNotes(task.id, day, localNote);
               onClose();
             }}
-            className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600"
+            className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-40"
           >
             Save
           </button>

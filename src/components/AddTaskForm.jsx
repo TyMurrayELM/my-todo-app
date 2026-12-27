@@ -2,6 +2,7 @@ import { useContext, useState } from 'react';
 import { isDatePickerActive } from '../lib/utils';
 import { MAX_TASK_LENGTH } from '../lib/constants';
 import { AppContext } from './AppContext';
+import LengthNote from './LengthNote';
 
 // The "Add a new task..." box at the bottom of the open card. It holds its
 // own text state so typing redraws only this box, not every task on screen.
@@ -60,6 +61,7 @@ export default function AddTaskForm({ day, isDark, isTaskBank }) {
                               ${isDark ? 'text-white placeholder-white' : 'text-gray-500'}`
         }
       />
+      <LengthNote text={text} onDark={isDark} />
     </form>
   );
 }

@@ -27,6 +27,26 @@
   }
 }
 
+/* Mid-tone cards (lib/cardInk.js): every grey becomes near-black, and the red
+   and green icons darken, except inside the white menus. */
+.card-strong
+  :is(
+    .text-gray-400,
+    .text-gray-500,
+    .text-gray-600,
+    .text-gray-700,
+    .text-gray-800,
+    .text-green-500
+  ):not(.bg-white *) {
+  color: #111827;
+}
+.card-strong .text-red-500:not(.bg-white *) {
+  color: #7f1d1d;
+}
+.card-strong input::placeholder {
+  color: #111827;
+}
+
 /* Checkmark pop animation */
 @keyframes checkPop {
   0% {

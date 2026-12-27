@@ -1,5 +1,5 @@
 // DropdownMenu.jsx
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { ChevronDown, Check, X } from 'lucide-react';
 import { isDatePickerActive } from '../lib/utils';
 
@@ -8,6 +8,9 @@ const formatPickedDate = (dateStr) => {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleString('default', { month: 'short', day: 'numeric' });
 };
+
+// Space kept between an open menu and the sides of the screen
+const EDGE = 24;
 
 const DropdownMenu = ({
   triggerIcon,
@@ -30,6 +33,18 @@ const DropdownMenu = ({
   // directly would move the task before the user confirms.
   const [pendingDate, setPendingDate] = useState(null);
   const menuRef = useRef(null);
+  const listRef = useRef(null);
+
+  // The menu opens centred under its button; near the side of a phone screen
+  // it slides over just enough to stay on it.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!isOpen || !list) return;
+    const { left, right } = list.getBoundingClientRect();
+    const screen = document.documentElement.clientWidth;
+    const shift = Math.max(EDGE - left, Math.min(0, screen - EDGE - right));
+    list.style.left = `calc(50% + ${shift}px)`;
+  }, [isOpen]);
 
   useEffect(() => {
     if (onOpenChange) onOpenChange(isOpen);
@@ -85,142 +100,151 @@ const DropdownMenu = ({
       </button>
 
       {isOpen && (
-        <div className="absolute left-1/2 transform -translate-x-1/2 mt-1 w-56 bg-white border rounded shadow-lg z-[100]">
-          {activePanelOption ? (
-            // Option-supplied panel replaces the list (e.g. custom frequency form).
-            activePanelOption.renderPanel({
-              onSelect: (value) => {
-                onSelect(value);
-                setIsOpen(false);
-                setActivePanelId(null);
-              },
-              onBack: () => setActivePanelId(null),
-            })
-          ) : (
-          options.map((option) =>
-            option.renderPanel ? (
-              <div
-                key={option.id}
-                role="menuitem"
-                tabIndex={0}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActivePanelId(option.id);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    setActivePanelId(option.id);
-                  }
-                }}
-                className="flex items-center gap-2 px-3 py-2 hover:bg-gray-50 cursor-pointer"
-              >
-                {option.icon}
-                <span className="text-sm">{option.label}</span>
-                <span className="text-xs text-gray-500 ml-auto">{option.subtitle}</span>
-              </div>
-            ) : option.datePicker ? (
-              // Row covered by an invisible native date input. Picking a day
-              // stores the date and swaps in confirm/cancel buttons; only
-              // confirming fires onSelect with `${option.id}:YYYY-MM-DD`.
-              // On touch devices the tap on the input opens the picker
-              // natively (the only way mobile browsers open it), so
-              // showPicker() is for mouse users only — calling it on touch
-              // too would toggle the freshly opened picker closed.
-              <div
-                key={option.id}
-                role="menuitem"
-                tabIndex={0}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (pendingDate) return;
-                  if (window.matchMedia('(pointer: coarse)').matches) return;
-                  const input = e.currentTarget.querySelector('input');
-                  if (input) {
-                    try {
-                      input.showPicker();
-                    } catch {
-                      input.focus();
-                    }
-                  }
-                }}
-                className="relative flex items-center gap-2 px-3 py-2 hover:bg-gray-50 cursor-pointer"
-              >
-                {option.icon}
-                {pendingDate ? (
-                  <>
-                    <span className="text-sm">{formatPickedDate(pendingDate)}?</span>
-                    <span className="ml-auto flex items-center gap-1">
-                      <button
-                        type="button"
-                        title="Confirm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelect(`${option.id}:${pendingDate}`);
-                          setPendingDate(null);
-                          setIsOpen(false);
-                        }}
-                        className="p-1 text-green-500 hover:text-green-600"
-                      >
-                        <Check size={16} />
-                      </button>
-                      <button
-                        type="button"
-                        title="Cancel"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setPendingDate(null);
-                        }}
-                        className="p-1 text-gray-400 hover:text-gray-600"
-                      >
-                        <X size={16} />
-                      </button>
+        <div
+          ref={listRef}
+          className="absolute left-1/2 transform -translate-x-1/2 mt-1 w-[264px] bg-white border rounded shadow-lg z-[100]"
+        >
+          {activePanelOption
+            ? // Option-supplied panel replaces the list (e.g. custom frequency form).
+              activePanelOption.renderPanel({
+                onSelect: (value) => {
+                  onSelect(value);
+                  setIsOpen(false);
+                  setActivePanelId(null);
+                },
+                onBack: () => setActivePanelId(null),
+              })
+            : options.map((option) =>
+                option.renderPanel ? (
+                  <div
+                    key={option.id}
+                    role="menuitem"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActivePanelId(option.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        setActivePanelId(option.id);
+                      }
+                    }}
+                    className="flex items-center gap-2 px-3 py-2 [@media(pointer:coarse)]:min-h-[44px] hover:bg-gray-50 cursor-pointer"
+                  >
+                    {option.icon}
+                    <span className="text-sm whitespace-nowrap text-gray-800">{option.label}</span>
+                    <span className="text-xs text-gray-500 ml-auto whitespace-nowrap">
+                      {option.subtitle}
                     </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-sm">{option.label}</span>
-                    <span className="text-xs text-gray-500 ml-auto">{option.subtitle}</span>
-                    {/* Mirrors the day-viewer date row in DaySection exactly:
+                  </div>
+                ) : option.datePicker ? (
+                  // Row covered by an invisible native date input. Picking a day
+                  // stores the date and swaps in confirm/cancel buttons; only
+                  // confirming fires onSelect with `${option.id}:YYYY-MM-DD`.
+                  // On touch devices the tap on the input opens the picker
+                  // natively (the only way mobile browsers open it), so
+                  // showPicker() is for mouse users only — calling it on touch
+                  // too would toggle the freshly opened picker closed.
+                  <div
+                    key={option.id}
+                    role="menuitem"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (pendingDate) return;
+                      if (window.matchMedia('(pointer: coarse)').matches) return;
+                      const input = e.currentTarget.querySelector('input');
+                      if (input) {
+                        try {
+                          input.showPicker();
+                        } catch {
+                          input.focus();
+                        }
+                      }
+                    }}
+                    className="relative flex items-center gap-2 px-3 py-2 [@media(pointer:coarse)]:min-h-[44px] hover:bg-gray-50 cursor-pointer"
+                  >
+                    {option.icon}
+                    {pendingDate ? (
+                      <>
+                        <span className="text-sm">{formatPickedDate(pendingDate)}?</span>
+                        <span className="ml-auto flex items-center gap-1">
+                          <button
+                            type="button"
+                            title="Confirm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelect(`${option.id}:${pendingDate}`);
+                              setPendingDate(null);
+                              setIsOpen(false);
+                            }}
+                            className="p-1 text-green-500 hover:text-green-600"
+                          >
+                            <Check size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Cancel"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPendingDate(null);
+                            }}
+                            className="p-1 text-gray-400 hover:text-gray-600"
+                          >
+                            <X size={16} />
+                          </button>
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-sm whitespace-nowrap text-gray-800">
+                          {option.label}
+                        </span>
+                        <span className="text-xs text-gray-500 ml-auto whitespace-nowrap">
+                          {option.subtitle}
+                        </span>
+                        {/* Mirrors the day-viewer date row in DaySection exactly:
                         pre-filled value, no min, no tabIndex. Mobile Safari
                         instantly dismisses the picker of an empty/constrained
                         date input, which is why this row's picker kept
                         collapsing while the day viewer's worked. */}
-                    <input
-                      type="date"
-                      value={option.defaultDate}
-                      className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
-                      onChange={(e) => {
-                        if (e.target.value) setPendingDate(e.target.value);
-                      }}
-                    />
-                  </>
-                )}
-              </div>
-            ) : (
-            <div
-              key={option.id}
-              role="menuitem"
-              tabIndex={0}
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelect(option.id);
-                setIsOpen(false);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  onSelect(option.id);
-                  setIsOpen(false);
-                }
-              }}
-              className="flex items-center gap-2 px-3 py-2 hover:bg-gray-50 cursor-pointer"
-            >
-              {option.icon}
-              <span className="text-sm">{option.label}</span>
-              <span className="text-xs text-gray-500 ml-auto">{option.subtitle}</span>
-            </div>
-            )
-          )
-          )}
+                        <input
+                          type="date"
+                          value={option.defaultDate}
+                          className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
+                          onChange={(e) => {
+                            if (e.target.value) setPendingDate(e.target.value);
+                          }}
+                        />
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    key={option.id}
+                    role="menuitem"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelect(option.id);
+                      setIsOpen(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        onSelect(option.id);
+                        setIsOpen(false);
+                      }
+                    }}
+                    className="flex items-center gap-2 px-3 py-2 [@media(pointer:coarse)]:min-h-[44px] hover:bg-gray-50 cursor-pointer"
+                  >
+                    {option.icon}
+                    <span className="text-sm whitespace-nowrap text-gray-800">{option.label}</span>
+                    <span className="text-xs text-gray-500 ml-auto whitespace-nowrap">
+                      {option.subtitle}
+                    </span>
+                  </div>
+                )
+              )}
         </div>
       )}
     </div>

@@ -51,9 +51,14 @@ export const BG_THEMES = {
   ],
 };
 
-// First card index (0-6) that takes white text: the 500 shade and darker.
-// Every piece of card text follows this one rule.
-export const DARK_FROM = 4;
+// First card index (0-6) that takes white text in each theme. White is hard to
+// read on the 500 and 600 shades of amber and green, so those two cards take
+// near-black there. Every piece of card text follows this (lib/cardInk.js).
+export const DARK_FROM = { amber: 6, blue: 4, green: 6, purple: 4, pink: 4 };
+
+// Progress bar fill on the near-black-text cards, where the theme gradient
+// would vanish into the card
+export const STRONG_PROGRESS = { amber: '#b45309', green: '#15803d' };
 
 export const PROGRESS_GRADIENTS = {
   amber:

@@ -17,6 +17,8 @@ import RecurringIndicator from './RecurringIndicator';
 import RepeatMenu from './RepeatMenu';
 import MoveMenu from './MoveMenu';
 import { AppContext } from './AppContext';
+import LengthNote from './LengthNote';
+import { charsOver } from '../lib/limits';
 
 function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dragActive = false }) {
   const {
@@ -57,10 +59,14 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
     isDarkCard,
     personNames,
     openPerson,
+    blankEditId,
   } = useContext(AppContext);
 
   // Local, so typing a sub-item redraws only this task
   const [newSubItemText, setNewSubItemText] = useState('');
+  // Text of the open edit box, only to say when it is too long to save
+  const [editText, setEditText] = useState('');
+  const editTooLong = charsOver(editText) > 0;
 
   const isExpanded = expandedTaskId === task.id;
   const isDarkBackground = isDarkCard(index);
@@ -86,6 +92,14 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
       editInputRef.current.style.height = editInputRef.current.scrollHeight + 'px';
     }
   }, [editingTaskId, task.id]);
+
+  // The too-long look adds padding, so fit the box to its text again
+  useEffect(() => {
+    const box = editInputRef.current;
+    if (!box) return;
+    box.style.height = 'auto';
+    box.style.height = box.scrollHeight + 'px';
+  }, [editTooLong]);
 
   useEffect(() => {
     if (addingSubItemTo === task.id && subItemInputRef.current) {
@@ -181,35 +195,44 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
         )}
 
         {editingTaskId === task.id ? (
-          <textarea
-            ref={editInputRef}
-            defaultValue={task.text}
-            rows={1}
-            onFocus={(e) => {
-              e.target.style.height = 'auto';
-              e.target.style.height = e.target.scrollHeight + 'px';
-            }}
-            onInput={(e) => {
-              e.target.style.height = 'auto';
-              e.target.style.height = e.target.scrollHeight + 'px';
-            }}
-            onBlur={(e) => {
-              const value = e.target.value;
-              requestAnimationFrame(() => updateTaskText(task.id, day, value));
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                updateTaskText(task.id, day, e.target.value);
-              } else if (e.key === 'Escape') {
-                setEditingTaskId(null);
-              }
-            }}
-            className={`flex-grow bg-transparent border-none focus:outline-none resize-none overflow-hidden ${
-              isDarkBackground ? 'text-white' : 'text-gray-700'
-            }`}
-            onClick={(e) => e.stopPropagation()}
-          />
+          <div className="flex-grow">
+            <textarea
+              ref={editInputRef}
+              defaultValue={task.text}
+              rows={1}
+              onFocus={(e) => {
+                setEditText(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = e.target.scrollHeight + 'px';
+              }}
+              onInput={(e) => {
+                setEditText(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = e.target.scrollHeight + 'px';
+              }}
+              onBlur={(e) => {
+                const value = e.target.value;
+                requestAnimationFrame(() => updateTaskText(task.id, day, value));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  updateTaskText(task.id, day, e.target.value);
+                } else if (e.key === 'Escape') {
+                  setEditingTaskId(null);
+                }
+              }}
+              aria-label="Edit task"
+              aria-invalid={editTooLong}
+              className={`block w-full focus:outline-none resize-none overflow-hidden ${
+                editTooLong
+                  ? 'rounded-lg bg-white p-2 text-gray-800 ring-2 ring-red-700'
+                  : `bg-transparent border-none ${isDarkBackground ? 'text-white' : 'text-gray-700'}`
+              }`}
+              onClick={(e) => e.stopPropagation()}
+            />
+            <LengthNote text={editText} onDark={isDarkBackground} />
+          </div>
         ) : (
           <div
             className="flex-grow flex items-center gap-2 min-w-0 cursor-pointer"
@@ -344,6 +367,15 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
         )}
       </div>
 
+      {blankEditId === task.id && editingTaskId !== task.id && (
+        <p
+          role="status"
+          className={`ml-8 mt-1 text-sm ${isDarkBackground ? 'text-white' : 'text-gray-600'}`}
+        >
+          A task can’t be blank, so we kept the old text.
+        </p>
+      )}
+
       {!bulkMode &&
         isSubItemsExpanded &&
         hasSubItems &&
@@ -413,23 +445,29 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
                 {subItem.completed && <Check size={12} className="text-white" />}
               </button>
               {editingSubItemId === subItem.id ? (
-                <input
-                  type="text"
-                  defaultValue={subItem.text}
-                  autoFocus
-                  onBlur={(e) => updateSubItemText(subItem.id, day, e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      updateSubItemText(subItem.id, day, e.target.value);
-                    } else if (e.key === 'Escape') {
-                      setEditingSubItemId(null);
-                    }
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                  className={`text-sm flex-grow bg-transparent border-none focus:outline-none ${
-                    isDarkBackground ? 'text-white/80' : 'text-gray-600'
-                  }`}
-                />
+                <div className="flex-grow">
+                  <input
+                    type="text"
+                    defaultValue={subItem.text}
+                    autoFocus
+                    aria-label="Edit sub-item"
+                    onFocus={(e) => setEditText(e.target.value)}
+                    onInput={(e) => setEditText(e.target.value)}
+                    onBlur={(e) => updateSubItemText(subItem.id, day, e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        updateSubItemText(subItem.id, day, e.target.value);
+                      } else if (e.key === 'Escape') {
+                        setEditingSubItemId(null);
+                      }
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`text-sm w-full bg-transparent border-none focus:outline-none ${
+                      isDarkBackground ? 'text-white/80' : 'text-gray-600'
+                    }`}
+                  />
+                  <LengthNote text={editText} onDark={isDarkBackground} />
+                </div>
               ) : (
                 <span
                   onClick={(e) => {
@@ -445,6 +483,11 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
                   }`}
                 >
                   {subItem.text}
+                  {blankEditId === subItem.id && (
+                    <span role="status" className="block text-xs mt-0.5">
+                      A sub-item can’t be blank, so we kept the old text.
+                    </span>
+                  )}
                   {subItem.notes && (
                     <span
                       className={`block text-xs whitespace-pre-wrap break-words mt-0.5 ${
@@ -605,7 +648,7 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
 
       {!bulkMode && (
         <div
-          className={`ml-8 transition-all duration-200 ${addingSubItemTo === task.id ? 'mt-2 h-7' : 'h-0 overflow-hidden'}`}
+          className={`ml-8 transition-all duration-200 ${addingSubItemTo === task.id ? 'mt-2 min-h-7' : 'h-0 overflow-hidden'}`}
         >
           {addingSubItemTo === task.id && (
             <input
@@ -616,6 +659,7 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
+                  if (charsOver(newSubItemText)) return; // the note below says why
                   addSubItem(task.id, day, newSubItemText);
                   setNewSubItemText('');
                 } else if (e.key === 'Escape') {
@@ -624,6 +668,7 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
                 }
               }}
               onBlur={() => {
+                if (charsOver(newSubItemText)) return;
                 if (newSubItemText.trim()) {
                   addSubItem(task.id, day, newSubItemText);
                   setNewSubItemText('');
@@ -643,6 +688,9 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
                   : 'border-gray-300 text-gray-700 placeholder-gray-400'
               } focus:outline-none focus:border-green-500`}
             />
+          )}
+          {addingSubItemTo === task.id && (
+            <LengthNote text={newSubItemText} onDark={isDarkBackground} />
           )}
         </div>
       )}

@@ -55,7 +55,9 @@ export default function DaySection({ day, index, isTaskBank = false }) {
     handleJumpToDate,
     getBackgroundColor,
     isDarkCard,
+    isStrongCard,
     progressGradient,
+    strongProgress,
     bulkMode,
     toggleBulkMode,
     selectedTasks,
@@ -84,6 +86,7 @@ export default function DaySection({ day, index, isTaskBank = false }) {
 
   const dayTasks = tasks[day];
   const isDark = isDarkCard(index);
+  const isStrong = isStrongCard(index);
   const isSelected = isTaskBank ? selectedDay === 'task_bank' : selectedDay === index;
   const isCompletedExpanded = expandedCompletedSections[day] || false;
   // Manual order first (sort_order), then alphabetical for anything never
@@ -184,7 +187,7 @@ export default function DaySection({ day, index, isTaskBank = false }) {
       className={
         isTaskBank
           ? 'bg-black p-6 space-y-2 transition-colors duration-200 cursor-pointer hover:bg-opacity-90'
-          : `${getBackgroundColor(index)} p-6 space-y-2 transition-colors duration-200 cursor-pointer overflow-visible
+          : `${getBackgroundColor(index)} p-6 space-y-2 transition-colors duration-200 cursor-pointer overflow-visible ${isStrong ? 'card-strong' : ''}
                   ${isSelected ? 'bg-opacity-100' : 'bg-opacity-90'}`
       }
     >
@@ -457,7 +460,12 @@ export default function DaySection({ day, index, isTaskBank = false }) {
               />
             </p>
           )}
-          <ProgressBar dayTasks={dayTasks} isDark={isDark} gradient={progressGradient} />
+          <ProgressBar
+            dayTasks={dayTasks}
+            isDark={isDark}
+            isStrong={isStrong}
+            gradient={isStrong ? strongProgress : progressGradient}
+          />
 
           {/* Select All / Deselect All in bulk mode */}
           {bulkMode && dayTasks.length > 0 && (

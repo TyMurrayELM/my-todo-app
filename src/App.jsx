@@ -15,8 +15,9 @@ import NoteModal from './components/NoteModal';
 import UrlModal from './components/UrlModal';
 import { isDatePickerActive } from './lib/utils';
 import { log, logError } from './lib/log';
+import { cardInk } from './lib/cardInk';
 import { createGoogleCalendarUrl } from './lib/calendar';
-import { MAX_TASK_LENGTH, BG_THEMES, PROGRESS_GRADIENTS, DARK_FROM } from './lib/constants';
+import { MAX_TASK_LENGTH, BG_THEMES, PROGRESS_GRADIENTS, STRONG_PROGRESS } from './lib/constants';
 
 function App() {
   const [session, setSession] = useState(null);
@@ -144,6 +145,15 @@ function App() {
     }
   }, [primedTaskId]);
 
+  // Task or sub-item whose text was just cleared: it kept its old text, and a
+  // short note under it says so for a few seconds
+  const [blankEditId, setBlankEditId] = useState(null);
+  useEffect(() => {
+    if (!blankEditId) return;
+    const timer = setTimeout(() => setBlankEditId(null), 5000);
+    return () => clearTimeout(timer);
+  }, [blankEditId]);
+
   // Select a day and clear any bulk-mode state from the previous day
   const selectDay = (value) => {
     if (value !== selectedDay) {
@@ -179,8 +189,9 @@ function App() {
   }, [showBulkMoveOptions, showBulkRepeatOptions]);
 
   const getBackgroundColor = (index) => BG_THEMES[colorTheme][index];
-  // Whether a card takes white text. The Task Bank (index 7) is black.
-  const isDarkCard = (index) => index >= DARK_FROM;
+  // Whether a card takes white text, or near-black in place of the usual greys
+  const isDarkCard = (index) => cardInk(colorTheme, index) === 'white';
+  const isStrongCard = (index) => cardInk(colorTheme, index) === 'strong';
 
   const getDateForDay = useCallback(
     (dayIndex) => {
@@ -211,6 +222,9 @@ function App() {
     addTask: saveTask,
     toggleTask: toggleTaskCompletion,
     deleteTask,
+    heldDelete,
+    undoDelete,
+    commitDelete,
     moveTask,
     reorderTasks,
     reorderSubItems,
@@ -246,7 +260,8 @@ function App() {
   const showPeople = () => {
     setOpenPersonId(null);
     setView('people');
-    peopleData.reload(); // tasks checked off since the last look count as contact
+    // A delete still waiting for Undo goes through first, or it would show there
+    commitDelete().then(peopleData.reload); // tasks checked off since the last look count as contact
     window.scrollTo(0, 0);
   };
   const showWorkouts = () => {
@@ -444,13 +459,23 @@ function App() {
   };
 
   const updateTaskText = (taskId, day, newText) => {
-    if (!newText.trim() || newText.trim().length > MAX_TASK_LENGTH) return;
+    if (newText.trim().length > MAX_TASK_LENGTH) return; // stays open, with a note
+    if (!newText.trim()) {
+      setBlankEditId(taskId);
+      setEditingTaskId(null);
+      return;
+    }
     saveTaskText(taskId, day, newText);
     setEditingTaskId(null);
   };
 
   const updateSubItemText = (subItemId, day, newText) => {
-    if (!newText.trim() || newText.trim().length > MAX_TASK_LENGTH) return;
+    if (newText.trim().length > MAX_TASK_LENGTH) return; // stays open, with a note
+    if (!newText.trim()) {
+      setBlankEditId(subItemId);
+      setEditingSubItemId(null);
+      return;
+    }
     saveSubItemText(subItemId, day, newText);
     setEditingSubItemId(null);
   };
@@ -470,6 +495,7 @@ function App() {
   const handleLogout = async () => {
     log('Logout button clicked');
     try {
+      await commitDelete(); // needs the sign-in
       // signOut clears its own session storage; don't wipe all of
       // localStorage — that would lose the theme preference too.
       // "local" ends this browser's sign-in only. The default ends every
@@ -521,6 +547,8 @@ function App() {
     // theming
     getBackgroundColor,
     isDarkCard,
+    isStrongCard,
+    strongProgress: STRONG_PROGRESS[colorTheme],
     progressGradient: PROGRESS_GRADIENTS[colorTheme],
     // task item UI state
     expandedTaskId,
@@ -528,6 +556,7 @@ function App() {
     isMobile,
     editingTaskId,
     setEditingTaskId,
+    blankEditId,
     editingSubItemId,
     setEditingSubItemId,
     addingSubItemTo,
@@ -720,8 +749,24 @@ function App() {
             </div>
           </div>
         )}
+        {heldDelete && (
+          <div
+            role="status"
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-md bg-gray-900 text-white rounded-xl shadow-lg pl-4 pr-1.5 py-1.5 flex items-center justify-between"
+          >
+            <span className="text-sm">Task deleted</span>
+            <button
+              onClick={undoDelete}
+              className="h-11 px-4 text-sm font-semibold text-amber-300 hover:text-amber-200"
+            >
+              Undo
+            </button>
+          </div>
+        )}
         {saveError && !fetchError && (
-          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-red-50 border border-red-200 rounded-lg shadow-lg px-4 py-2 flex items-center gap-3">
+          <div
+            className={`fixed ${heldDelete ? 'bottom-20' : 'bottom-4'} left-1/2 -translate-x-1/2 z-50 bg-red-50 border border-red-200 rounded-lg shadow-lg px-4 py-2 flex items-center gap-3`}
+          >
             <span className="text-sm text-red-800">{saveError}</span>
             <button
               onClick={dismissSaveError}
@@ -732,7 +777,9 @@ function App() {
           </div>
         )}
         {fetchError && (
-          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)] bg-red-50 border border-red-200 rounded-lg shadow-lg p-3 flex items-start gap-3">
+          <div
+            className={`fixed ${heldDelete ? 'bottom-20' : 'bottom-4'} left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)] bg-red-50 border border-red-200 rounded-lg shadow-lg p-3 flex items-start gap-3`}
+          >
             <div className="flex-grow text-sm text-red-800">
               <div className="font-medium">Couldn&apos;t sync your tasks</div>
               <div className="text-red-600 text-xs mt-0.5 break-words">{fetchError}</div>
