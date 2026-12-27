@@ -1,14 +1,17 @@
 import { useState, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronDown, Check } from 'lucide-react';
 import { accentVars } from '../lib/accents';
 import { getLocalDateString, parseUTCDateAsLocal } from '../lib/dates';
 import {
   PARTS,
   EXTRAS,
   MAX_WORKOUT_NOTE,
+  MAX_CARDIO_TYPE,
   emptyEntry,
   isWorkout,
-  togglePart,
+  isDone,
+  partPatch,
+  cardioTypes,
   partLabel,
   parseMinutes,
   daysBetween,
@@ -39,6 +42,62 @@ const longDate = (day) =>
     year: 'numeric',
   });
 
+// Minutes and type of cardio, shown while Cardio is picked
+function CardioDetails({ entry, types, onChange }) {
+  const [minutes, setMinutes] = useState(() => entry.cardio_min ?? '');
+  return (
+    <div className="mt-3 rounded-xl border border-[color:var(--pa-200)] bg-[color:var(--pa-50)] p-3">
+      <div className="grid grid-cols-[6.5rem_1fr] gap-2">
+        <label className="text-[11px] font-medium text-gray-600">
+          Cardio minutes
+          <input
+            type="text"
+            inputMode="decimal"
+            value={minutes}
+            maxLength={5}
+            onChange={(e) => {
+              setMinutes(e.target.value);
+              onChange({ cardio_min: parseMinutes(e.target.value) });
+            }}
+            className={`${inputCls} mt-1 text-center`}
+          />
+        </label>
+        <label className="text-[11px] font-medium text-gray-600">
+          Type
+          <input
+            type="text"
+            value={entry.cardio_type}
+            maxLength={MAX_CARDIO_TYPE}
+            onChange={(e) => onChange({ cardio_type: e.target.value })}
+            placeholder="Pick or type one"
+            className={`${inputCls} mt-1`}
+          />
+        </label>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {types.map((t) => {
+          const on = t.toLowerCase() === entry.cardio_type.trim().toLowerCase();
+          return (
+            <button
+              key={t}
+              type="button"
+              onClick={() => onChange({ cardio_type: on ? '' : t })}
+              aria-pressed={on}
+              className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                on
+                  ? 'border-[color:var(--pa-700)] bg-[color:var(--pa-700)] text-white'
+                  : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
+              }`}
+            >
+              {t}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // Note and minutes for one day. Keyed by day, so the minutes being typed
 // start fresh on each one.
 function DayDetails({ entry, onChange }) {
@@ -64,10 +123,10 @@ function DayDetails({ entry, onChange }) {
         className="mt-2 flex items-center gap-1 py-1 text-xs font-medium text-gray-500 hover:text-gray-700"
       >
         <ChevronDown size={14} className={showExtras ? '' : '-rotate-90'} />
-        Minutes: cardio, cold plunge, sauna, hang
+        Minutes: cold plunge, sauna, hang
       </button>
       {showExtras && (
-        <div className="mt-1 grid grid-cols-4 gap-2">
+        <div className="mt-1 grid grid-cols-3 gap-2">
           {EXTRAS.map((x) => (
             <label key={x.key} className="text-[11px] font-medium text-gray-500">
               {x.label}
@@ -205,18 +264,21 @@ export default function WorkoutsView({ workouts, colorTheme }) {
             return (
               <button
                 key={p.key}
-                onClick={() => saveDay(day, { parts: togglePart(entry.parts, p.key) })}
+                onClick={() => saveDay(day, partPatch(entry, p.key, today))}
                 aria-pressed={on}
                 className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left ${
-                  on
+                  on && entry.done
                     ? 'border-[color:var(--pa-700)] bg-[color:var(--pa-700)] text-white'
-                    : due === p.key
-                      ? 'border-[color:var(--pa-500)] bg-[color:var(--pa-50)] text-gray-800'
-                      : 'border-gray-300 bg-white text-gray-800 hover:bg-gray-50'
+                    : on
+                      ? 'border-[color:var(--pa-700)] bg-[color:var(--pa-100)] text-[color:var(--pa-800)]'
+                      : due === p.key
+                        ? 'border-[color:var(--pa-500)] bg-[color:var(--pa-50)] text-gray-800'
+                        : 'border-gray-300 bg-white text-gray-800 hover:bg-gray-50'
                 }`}
               >
                 <span className="text-sm font-semibold">{p.label}</span>
-                <span className={`text-xs ${on ? 'text-white' : 'text-gray-500'}`}>
+                {on && entry.done && <Check size={16} className="order-last" aria-hidden="true" />}
+                <span className="text-xs text-gray-500">
                   {due === p.key ? (
                     <span className="font-semibold text-[color:var(--pa-800)]">
                       Next up{last[p.key] && ` · ${daysBetween(last[p.key], day)}d`}
@@ -229,6 +291,37 @@ export default function WorkoutsView({ workouts, colorTheme }) {
             );
           })}
         </div>
+
+        {(entry.parts.includes('CARDIO') || entry.cardio_min != null) && (
+          <CardioDetails
+            key={`cardio-${day}`}
+            entry={entry}
+            types={cardioTypes(entries)}
+            onChange={(patch) => saveDay(day, patch)}
+          />
+        )}
+
+        {isWorkout(entry) &&
+          (entry.done ? (
+            <div className="mt-3 flex items-center justify-between rounded-xl bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800">
+              <span className="flex items-center gap-2">
+                <Check size={18} /> Workout done
+              </span>
+              <button
+                onClick={() => saveDay(day, { done: false })}
+                className="text-xs font-medium underline"
+              >
+                Undo
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => saveDay(day, { done: true })}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[color:var(--pa-700)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[color:var(--pa-800)]"
+            >
+              <Check size={18} /> Mark done
+            </button>
+          ))}
 
         <DayDetails key={day} entry={entry} onChange={(patch) => saveDay(day, patch)} />
         <p className="mt-2 h-4 text-right text-[11px] text-gray-400" aria-live="polite">
@@ -265,7 +358,17 @@ export default function WorkoutsView({ workouts, colorTheme }) {
           {monthGrid(monthYear, monthNumber - 1).map((cell, i) => {
             if (!cell) return <span key={i} />;
             const e = byDay[cell];
-            const text = e ? [...e.parts.map(partLabel), e.note].filter(Boolean).join(', ') : '';
+            const text = e
+              ? [
+                  ...e.parts.map(partLabel),
+                  e.cardio_min && `${e.cardio_min} min cardio`,
+                  e.cardio_type,
+                  isWorkout(e) && !e.done && 'not marked done',
+                  e.note,
+                ]
+                  .filter(Boolean)
+                  .join(', ')
+              : '';
             return (
               <button
                 key={cell}
@@ -277,9 +380,11 @@ export default function WorkoutsView({ workouts, colorTheme }) {
                 aria-label={`${longDate(cell)}${text ? `: ${text}` : ''}`}
                 title={text || undefined}
                 className={`flex h-14 min-w-0 flex-col items-center overflow-hidden rounded-lg px-0.5 pt-1 disabled:opacity-40 ${
-                  isWorkout(e)
+                  isDone(e)
                     ? 'bg-[color:var(--pa-100)] text-[color:var(--pa-800)]'
-                    : 'bg-gray-50 text-gray-500'
+                    : isWorkout(e)
+                      ? 'border border-dashed border-[color:var(--pa-500)] bg-white text-gray-600'
+                      : 'bg-gray-50 text-gray-500'
                 } ${cell === day ? 'ring-2 ring-[color:var(--pa-700)]' : ''}`}
               >
                 <span className={`text-[11px] ${cell === today ? 'font-bold underline' : ''}`}>

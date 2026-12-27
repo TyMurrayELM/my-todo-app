@@ -1,7 +1,8 @@
 import { getLocalDateString, parseUTCDateAsLocal } from './dates';
 
-// One entry per day: { day: 'YYYY-MM-DD', parts: ['BIS'], note, *_min }.
-// A day with parts is a workout. A day with only a note ("Sick") is not.
+// One entry per day: { day: 'YYYY-MM-DD', parts: ['BIS'], done, note, *_min,
+// cardio_type }. A day with parts is a workout, picked at first and counted
+// once `done`. A day with only a note ("Sick") is not a workout.
 
 // What can be trained. The first six are the regular rotation; the app says
 // which of those is due. `key` is what the database stores.
@@ -16,9 +17,9 @@ export const PARTS = [
   { key: 'CARDIO', label: 'Cardio', rotation: false },
 ];
 
-// Optional minutes, matching columns in workout_days
+// Optional minutes, matching columns in workout_days. Cardio's sit apart, in
+// cardio_min and cardio_type.
 export const EXTRAS = [
-  { key: 'cardio_min', label: 'Cardio' },
   { key: 'plunge_min', label: 'Cold plunge' },
   { key: 'sauna_min', label: 'Sauna' },
   { key: 'hang_min', label: 'Hang' },
@@ -26,24 +27,61 @@ export const EXTRAS = [
 
 export const MAX_WORKOUT_NOTE = 500;
 export const MAX_MINUTES = 999;
+export const MAX_CARDIO_TYPE = 40;
+const CARDIO_TYPES = ['Bike', 'Run', 'Walk', 'Stairs', 'Row', 'Elliptical'];
 
 export const emptyEntry = (day) => ({
   day,
   parts: [],
+  done: false,
   note: '',
+  cardio_min: null,
+  cardio_type: '',
   ...Object.fromEntries(EXTRAS.map((x) => [x.key, null])),
 });
 
 export const isWorkout = (entry) => !!entry && entry.parts.length > 0;
+export const isDone = (entry) => isWorkout(entry) && entry.done;
 
 export const isEmptyEntry = (entry) =>
   entry.parts.length === 0 &&
   !(entry.note || '').trim() &&
+  !(entry.cardio_type || '').trim() &&
+  entry.cardio_min == null &&
   EXTRAS.every((x) => entry[x.key] == null);
 
 // Add or remove a part, keeping the order of PARTS
 export const togglePart = (parts, key) =>
   PARTS.map((p) => p.key).filter((k) => (k === key ? !parts.includes(k) : parts.includes(k)));
+
+// What tapping a part changes. A part picked for today is a plan until it is
+// marked done; one filled in on an earlier day already happened. Taking
+// Cardio off clears its minutes and type with it.
+export const partPatch = (entry, key, today) => {
+  const parts = togglePart(entry.parts, key);
+  const patch = { parts };
+  if (parts.length === 0) patch.done = false;
+  else if (entry.parts.length === 0) patch.done = entry.day < today;
+  if (key === 'CARDIO' && !parts.includes(key)) {
+    patch.cardio_min = null;
+    patch.cardio_type = '';
+  }
+  return patch;
+};
+
+// Types to offer for cardio: those used before, most used first, then the
+// usual ones
+export const cardioTypes = (entries, limit = 8) => {
+  const used = new Map();
+  for (const e of entries) {
+    const name = isDone(e) && (e.cardio_type || '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    used.set(key, { name: used.get(key)?.name ?? name, n: (used.get(key)?.n ?? 0) + 1 });
+  }
+  const mine = [...used.values()].sort((a, b) => b.n - a.n).map((t) => t.name);
+  return [...mine, ...CARDIO_TYPES.filter((t) => !used.has(t.toLowerCase()))].slice(0, limit);
+};
 
 export const partLabel = (key) => PARTS.find((p) => p.key === key)?.label ?? key;
 
@@ -57,18 +95,18 @@ export const parseMinutes = (text) => {
 export const daysBetween = (from, to) =>
   Math.round((parseUTCDateAsLocal(to) - parseUTCDateAsLocal(from)) / (1000 * 60 * 60 * 24));
 
-// Part -> the last day it was trained, up to and including `upTo`
+// Part -> the last day it was done, up to and including `upTo`
 export const lastTrained = (entries, upTo) => {
   const last = {};
   for (const e of entries) {
-    if (e.day > upTo) continue;
+    if (e.day > upTo || !isDone(e)) continue;
     for (const part of e.parts) if (!last[part] || e.day > last[part]) last[part] = e.day;
   }
   return last;
 };
 
 // The rotation part left longest before `day`. Null when `day` already has a
-// workout, or when nothing has been logged yet.
+// workout picked, or when nothing has been logged yet.
 export const duePart = (entries, day) => {
   if (entries.some((e) => e.day === day && isWorkout(e))) return null;
   const last = lastTrained(entries, day);
@@ -93,13 +131,13 @@ export const monthGrid = (year, month) => {
   return cells;
 };
 
-// Workout days in a year and how often each part came up. With `through`
+// Workout days done in a year and how often each part came up. With `through`
 // ('MM-DD') only days up to that point of the year count.
 export const yearSummary = (entries, year, through = '12-31') => {
   const counts = Object.fromEntries(PARTS.map((p) => [p.key, 0]));
   let days = 0;
   for (const e of entries) {
-    if (!isWorkout(e) || e.day.slice(0, 4) !== String(year) || e.day.slice(5) > through) continue;
+    if (!isDone(e) || e.day.slice(0, 4) !== String(year) || e.day.slice(5) > through) continue;
     days += 1;
     for (const part of e.parts) counts[part] = (counts[part] || 0) + 1;
   }

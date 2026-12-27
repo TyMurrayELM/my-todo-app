@@ -267,3 +267,10 @@ create policy "workout_days: own rows, Workouts access only" on public.workout_d
     user_id = auth.uid()
     and exists (select 1 from public.workout_access a where a.user_id = auth.uid())
   );
+
+-- 17. Workouts: marked done, and the type of cardio (added 2026-12-26) ------------
+-- A workout is picked first and counts once done. Days logged before this were
+-- all done, hence the default.
+alter table public.workout_days
+  add column if not exists done boolean not null default true,
+  add column if not exists cardio_type text check (char_length(cardio_type) <= 40);

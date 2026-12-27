@@ -2,8 +2,11 @@ import { describe, it, expect } from 'vitest';
 import {
   emptyEntry,
   isWorkout,
+  isDone,
   isEmptyEntry,
   togglePart,
+  partPatch,
+  cardioTypes,
   parseMinutes,
   daysBetween,
   lastTrained,
@@ -13,7 +16,7 @@ import {
   yearSummary,
 } from './workouts';
 
-const entry = (day, ...parts) => ({ ...emptyEntry(day), parts });
+const entry = (day, ...parts) => ({ ...emptyEntry(day), parts, done: true });
 const week = [
   entry('2026-12-20', 'LEGS'),
   entry('2026-12-21', 'BIS'),
@@ -42,6 +45,35 @@ describe('entries', () => {
     expect(togglePart(['BIS', 'TRIS'], 'BIS')).toEqual(['TRIS']);
   });
 
+  it('is a plan until marked done, except on earlier days', () => {
+    const today = '2026-12-26';
+    expect(partPatch(emptyEntry(today), 'TRIS', today)).toEqual({ parts: ['TRIS'], done: false });
+    expect(partPatch(emptyEntry('2026-12-25'), 'TRIS', today).done).toBe(true);
+    // adding to a day that is already done leaves it done
+    expect(partPatch(entry(today, 'TRIS'), 'CARDIO', today)).toEqual({ parts: ['TRIS', 'CARDIO'] });
+    expect(partPatch(entry(today, 'TRIS'), 'TRIS', today)).toEqual({ parts: [], done: false });
+  });
+
+  it('clears cardio details when Cardio is taken off', () => {
+    const e = { ...entry('2026-12-26', 'TRIS', 'CARDIO'), cardio_min: 30, cardio_type: 'Bike' };
+    expect(partPatch(e, 'CARDIO', '2026-12-26')).toEqual({
+      parts: ['TRIS'],
+      cardio_min: null,
+      cardio_type: '',
+    });
+  });
+
+  it('offers cardio types used before first, without repeats', () => {
+    const cardio = (day, type) => ({ ...entry(day, 'CARDIO'), cardio_type: type });
+    const list = cardioTypes([
+      cardio('2026-12-01', 'Swim'),
+      cardio('2026-12-02', 'Run'),
+      cardio('2026-12-03', 'run'),
+    ]);
+    expect(list.slice(0, 3)).toEqual(['Run', 'Swim', 'Bike']);
+    expect(new Set(list.map((t) => t.toLowerCase())).size).toBe(list.length);
+  });
+
   it('reads minutes', () => {
     expect(parseMinutes('3.5')).toBe(3.5);
     expect(parseMinutes(' 18 ')).toBe(18);
@@ -55,6 +87,15 @@ describe('rotation', () => {
     const entries = [...week, entry('2026-12-26', 'LEGS')];
     expect(lastTrained(entries, '2026-12-26').LEGS).toBe('2026-12-26');
     expect(lastTrained(entries, '2026-12-25').LEGS).toBe('2026-12-20');
+  });
+
+  it('does not count a workout that was only picked', () => {
+    const planned = { ...entry('2026-12-26', 'TRIS'), done: false };
+    expect(isDone(planned)).toBe(false);
+    expect(lastTrained([...week, planned], '2026-12-26').TRIS).toBe('2026-12-18');
+    expect(duePart([...week, planned], '2026-12-26')).toBe(null);
+    expect(duePart([...week, planned], '2026-12-27')).toBe('TRIS');
+    expect(yearSummary([planned], 2026).days).toBe(0);
   });
 
   it('suggests the part left longest', () => {

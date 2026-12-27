@@ -6,7 +6,15 @@ import { EXTRAS, emptyEntry, isEmptyEntry } from '../lib/workouts';
 // Remembers which account has the Workouts screen, so its button shows at
 // once on the next visit (same idea as People). Holds a user id.
 const ACCESS_KEY = 'workoutAccess';
-const COLUMNS = ['day', 'parts', 'note', ...EXTRAS.map((x) => x.key)].join(',');
+const COLUMNS = [
+  'day',
+  'parts',
+  'done',
+  'note',
+  'cardio_min',
+  'cardio_type',
+  ...EXTRAS.map((x) => x.key),
+].join(',');
 // The database hands back at most this many rows a request
 const PAGE = 1000;
 
@@ -82,7 +90,9 @@ export function useWorkouts(session) {
       setError("Couldn't load your workouts");
       return;
     }
-    const next = Object.fromEntries(rows.map((r) => [r.day, { ...r, note: r.note || '' }]));
+    const next = Object.fromEntries(
+      rows.map((r) => [r.day, { ...r, note: r.note || '', cardio_type: r.cardio_type || '' }])
+    );
     // A day changed since this load began, or still unsaved, keeps what was
     // just entered: the rows may have been read before it was saved
     for (const [day, at] of changedAt.current) {
@@ -117,7 +127,12 @@ export function useWorkouts(session) {
         result = isEmptyEntry(entry)
           ? await table.delete().eq('user_id', userId).eq('day', day)
           : await table.upsert(
-              { ...entry, note: entry.note.trim() || null, user_id: userId },
+              {
+                ...entry,
+                note: entry.note.trim() || null,
+                cardio_type: entry.cardio_type.trim() || null,
+                user_id: userId,
+              },
               { onConflict: 'user_id,day' }
             );
       } catch (e) {
