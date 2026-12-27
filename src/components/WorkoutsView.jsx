@@ -407,6 +407,15 @@ export default function WorkoutsView({ workouts, colorTheme }) {
           <span className="font-medium text-emerald-700" aria-live="polite">
             {saving ? 'Saving…' : !error && savedDay === day ? 'Saved' : ''}
           </span>
+          <button
+            onClick={() => {
+              setEditingTypes(true);
+              window.scrollTo(0, 0);
+            }}
+            className="font-medium text-gray-500 underline hover:text-gray-700"
+          >
+            Edit workout types
+          </button>
         </div>
       </section>
 
@@ -538,16 +547,6 @@ export default function WorkoutsView({ workouts, colorTheme }) {
           ))}
         </dl>
       </section>
-
-      <button
-        onClick={() => {
-          setEditingTypes(true);
-          window.scrollTo(0, 0);
-        }}
-        className="mx-auto block py-2 text-sm font-medium text-[color:var(--pa-700)] hover:underline"
-      >
-        Edit workout types
-      </button>
     </div>
   );
 }
