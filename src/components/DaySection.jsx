@@ -1,44 +1,13 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import {
-  Check,
-  X,
-  SkipForward,
-  Repeat,
-  Calendar,
-  CalendarDays,
-  Layers,
-  Trash2,
-  ChevronRight,
-  ChevronDown,
-  CalendarSearch,
-  Settings2,
-} from 'lucide-react';
+import { Check, Layers, Trash2, ChevronRight, ChevronDown } from 'lucide-react';
 import { formatDate, getLocalDateString } from '../lib/dates';
 import { isDatePickerActive } from '../lib/utils';
 import { AppContext } from './AppContext';
 import TaskItem from './TaskItem';
 import ProgressBar from './ProgressBar';
 import AddTaskForm from './AddTaskForm';
-import CustomFrequencyPicker from './CustomFrequencyPicker';
-
-const MOVE_OPTIONS = [
-  { id: 'today', label: 'Today', icon: <CalendarDays size={16} /> },
-  { id: 'next-day', label: 'Next Day', icon: <SkipForward size={16} /> },
-  { id: 'next-week', label: 'Next Week', icon: <Calendar size={16} /> },
-  { id: 'next-weekday', label: 'Next Weekday', icon: <Calendar size={16} /> },
-  { id: 'next-weekend', label: 'Next Weekend', icon: <Calendar size={16} /> },
-  { id: 'custom', label: 'Pick a Date', icon: <CalendarSearch size={16} />, datePicker: true },
-];
-
-const REPEAT_OPTIONS = [
-  { id: 'daily', label: 'Daily' },
-  { id: 'every-other-day', label: 'Every Other Day' },
-  { id: 'weekdays', label: 'Weekdays' },
-  { id: 'weekly', label: 'Weekly' },
-  { id: 'bi-weekly', label: 'Bi-weekly' },
-  { id: 'monthly', label: 'Monthly' },
-  { id: 'first-of-month', label: '1st of Month' },
-];
+import MoveMenu from './MoveMenu';
+import RepeatMenu from './RepeatMenu';
 
 // One card in the week list. Weekday cards (index 0-6) show a date row and
 // date picker; the Task Bank card (isTaskBank, index 7) is black and
@@ -61,10 +30,6 @@ export default function DaySection({ day, index, isTaskBank = false }) {
     bulkMode,
     toggleBulkMode,
     selectedTasks,
-    showBulkMoveOptions,
-    setShowBulkMoveOptions,
-    showBulkRepeatOptions,
-    setShowBulkRepeatOptions,
     bulkCompleteTasks,
     bulkMoveTasks,
     bulkRepeatTasks,
@@ -75,14 +40,6 @@ export default function DaySection({ day, index, isTaskBank = false }) {
     expandedCompletedSections,
     setExpandedCompletedSections,
   } = useContext(AppContext);
-
-  // Bulk repeat dropdown: swap the preset list for the custom frequency form
-  const [showCustomRepeat, setShowCustomRepeat] = useState(false);
-
-  // Bulk-move date awaiting explicit confirmation. Mobile pickers fire
-  // change as soon as a day is tapped, so acting on change directly would
-  // move the batch before the user confirms.
-  const [pendingBulkDate, setPendingBulkDate] = useState(null);
 
   const dayTasks = tasks[day];
   const isDark = isDarkCard(index);
@@ -220,178 +177,13 @@ export default function DaySection({ day, index, isTaskBank = false }) {
                 <Check size={20} />
               </button>
 
-              {/* Move button with dropdown (Task Bank moves count from today) */}
-              <>
-                <div className="relative">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setShowBulkMoveOptions(!showBulkMoveOptions);
-                      setShowBulkRepeatOptions(false);
-                      setPendingBulkDate(null);
-                    }}
-                    className={`p-2 text-blue-500 hover:text-blue-600 transition-colors ${showBulkMoveOptions ? 'text-blue-600' : ''}`}
-                    title="Move selected"
-                  >
-                    <SkipForward size={20} />
-                  </button>
-                  {showBulkMoveOptions && (
-                    <div className="absolute top-full right-0 mt-1 w-40 bg-white border rounded-lg shadow-lg z-50">
-                      {MOVE_OPTIONS.map((option) =>
-                        option.datePicker ? (
-                          // Row covered by an invisible native date input.
-                          // Picking a day stores the date and swaps in
-                          // confirm/cancel buttons; only confirming moves the
-                          // batch. On touch devices the tap on the input opens
-                          // the picker natively, so showPicker() is for mouse
-                          // users only — calling it on touch too would toggle
-                          // the freshly opened picker closed.
-                          <div
-                            key={option.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (pendingBulkDate) return;
-                              if (window.matchMedia('(pointer: coarse)').matches) return;
-                              const input = e.currentTarget.querySelector('input');
-                              if (input) {
-                                try {
-                                  input.showPicker();
-                                } catch {
-                                  input.focus();
-                                }
-                              }
-                            }}
-                            className="relative w-full flex items-center gap-2 px-3 py-2 hover:bg-gray-50 text-left text-sm text-gray-700 cursor-pointer"
-                          >
-                            {option.icon}
-                            {pendingBulkDate ? (
-                              <>
-                                {pendingBulkDate.slice(5).replace('-', '/')}?
-                                <span className="ml-auto flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    title="Confirm"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      bulkMoveTasks(`custom:${pendingBulkDate}`, day);
-                                      setPendingBulkDate(null);
-                                      setShowBulkMoveOptions(false);
-                                    }}
-                                    className="p-1 text-green-500 hover:text-green-600"
-                                  >
-                                    <Check size={16} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Cancel"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setPendingBulkDate(null);
-                                    }}
-                                    className="p-1 text-gray-400 hover:text-gray-600"
-                                  >
-                                    <X size={16} />
-                                  </button>
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                {option.label}
-                                {/* Mirrors the day-viewer date row below
-                                    exactly: pre-filled value, no min, no
-                                    tabIndex. Mobile Safari instantly dismisses
-                                    the picker of an empty/constrained date
-                                    input. */}
-                                <input
-                                  type="date"
-                                  value={getLocalDateString(new Date())}
-                                  className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
-                                  onChange={(e) => {
-                                    if (e.target.value) setPendingBulkDate(e.target.value);
-                                  }}
-                                />
-                              </>
-                            )}
-                          </div>
-                        ) : (
-                          <button
-                            key={option.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              bulkMoveTasks(option.id, day);
-                              setShowBulkMoveOptions(false);
-                            }}
-                            className="w-full flex items-center gap-2 px-3 py-2 hover:bg-gray-50 text-left text-sm text-gray-700"
-                          >
-                            {option.icon}
-                            {option.label}
-                          </button>
-                        )
-                      )}
-                    </div>
-                  )}
-                </div>
-              </>
+              {/* Task Bank moves count from today */}
+              <MoveMenu bulk onSelect={(moveType) => bulkMoveTasks(moveType, day)} />
 
-              {/* Repeat button with dropdown - not in the Task Bank, which has
-                  no date for a repeat to start from */}
-              <div className={isTaskBank ? 'hidden' : 'relative'}>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowBulkRepeatOptions(!showBulkRepeatOptions);
-                    setShowBulkMoveOptions(false);
-                    setShowCustomRepeat(false);
-                  }}
-                  className={`p-2 text-purple-500 hover:text-purple-600 transition-colors ${showBulkRepeatOptions ? 'text-purple-600' : ''}`}
-                  title="Repeat selected"
-                >
-                  <Repeat size={20} />
-                </button>
-                {showBulkRepeatOptions && (
-                  <div
-                    className={`absolute top-full right-0 mt-1 ${showCustomRepeat ? 'w-56' : 'w-44'} bg-white border rounded-lg shadow-lg z-50 max-h-60 overflow-y-auto`}
-                  >
-                    {showCustomRepeat ? (
-                      <CustomFrequencyPicker
-                        onConfirm={(frequency) => {
-                          bulkRepeatTasks(frequency, day);
-                          setShowCustomRepeat(false);
-                          setShowBulkRepeatOptions(false);
-                        }}
-                        onBack={() => setShowCustomRepeat(false)}
-                      />
-                    ) : (
-                      <>
-                        {REPEAT_OPTIONS.map((option) => (
-                          <button
-                            key={option.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              bulkRepeatTasks(option.id, day);
-                              setShowBulkRepeatOptions(false);
-                            }}
-                            className="w-full flex items-center gap-2 px-3 py-2 hover:bg-gray-50 text-left text-sm text-gray-700"
-                          >
-                            <Repeat size={14} />
-                            {option.label}
-                          </button>
-                        ))}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setShowCustomRepeat(true);
-                          }}
-                          className="w-full flex items-center gap-2 px-3 py-2 hover:bg-gray-50 text-left text-sm text-gray-700"
-                        >
-                          <Settings2 size={14} />
-                          Custom…
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
+              {/* No Repeat in the Task Bank: it has no date to start from */}
+              {!isTaskBank && (
+                <RepeatMenu bulk onSelect={(frequency) => bulkRepeatTasks(frequency, day)} />
+              )}
 
               {/* Delete button */}
               <button

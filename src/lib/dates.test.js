@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { shouldShowOnDate, computeMoveTargetDate, DAY_NAMES, getLocalDateString } from './dates';
+import {
+  shouldShowOnDate,
+  computeMoveTargetDate,
+  DAY_NAMES,
+  getLocalDateString,
+  formatDate,
+} from './dates';
 
 const task = (frequency, actualDate) => ({
   recurring: true,
@@ -159,9 +165,9 @@ describe('shouldShowOnDate', () => {
       expect(shouldShowOnDate(task('every:0:days', '2024-06-15'), new Date(2024, 5, 15))).toBe(
         false
       );
-      expect(shouldShowOnDate(task('every:2:fortnights', '2024-06-15'), new Date(2024, 5, 15))).toBe(
-        false
-      );
+      expect(
+        shouldShowOnDate(task('every:2:fortnights', '2024-06-15'), new Date(2024, 5, 15))
+      ).toBe(false);
     });
   });
 
@@ -318,5 +324,11 @@ describe('computeMoveTargetDate', () => {
   it('maps every target onto the correct day name', () => {
     expect(DAY_NAMES[computeMoveTargetDate('next-weekend', monday).getDay()]).toBe('SATURDAY');
     expect(DAY_NAMES[computeMoveTargetDate('next-weekday', friday).getDay()]).toBe('MONDAY');
+  });
+});
+
+describe('formatDate', () => {
+  it('writes the day the usual American way', () => {
+    expect(formatDate(new Date(2026, 11, 27))).toBe('December 27, 2026');
   });
 });

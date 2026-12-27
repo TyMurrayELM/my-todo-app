@@ -21,6 +21,9 @@ const DropdownMenu = ({
   // assembled at runtime from fragments.
   hoverClass = 'hover:text-gray-500',
   buttonClass = '',
+  colorClass = 'text-inherit',
+  // Leaves out the small arrow beside the icon, where space is short
+  compact = false,
   onButtonClick,
   // Lets the parent keep hover-revealed containers visible while open
   onOpenChange,
@@ -88,7 +91,7 @@ const DropdownMenu = ({
         onMouseDown={(e) => {
           if (onButtonClick) onButtonClick(e); // Allow custom onMouseDown if needed
         }}
-        className={`flex items-center text-inherit ${hoverClass} ${buttonClass}`}
+        className={`flex items-center ${colorClass} ${hoverClass} ${buttonClass}`}
         title={triggerTitle}
         aria-label={triggerTitle}
         aria-expanded={isOpen}
@@ -96,7 +99,7 @@ const DropdownMenu = ({
         type="button"
       >
         {triggerIcon}
-        <ChevronDown size={14} className="ml-1" />
+        {!compact && <ChevronDown size={14} className="ml-1" />}
       </button>
 
       {isOpen && (

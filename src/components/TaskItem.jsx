@@ -8,14 +8,12 @@ import {
   GripVertical,
   Link,
   StickyNote,
-  Calendar,
   User,
 } from 'lucide-react';
-import { isValidUrl, formatCompletionTime } from '../lib/utils';
+import { formatCompletionTime } from '../lib/utils';
 import { formatCarriedFrom } from '../lib/rollover';
 import RecurringIndicator from './RecurringIndicator';
-import RepeatMenu from './RepeatMenu';
-import MoveMenu from './MoveMenu';
+import TaskActions from './TaskActions';
 import { AppContext } from './AppContext';
 import LengthNote from './LengthNote';
 import { charsOver } from '../lib/limits';
@@ -39,9 +37,6 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
     expandedSubItems,
     setCurrentNoteTask,
     setShowNoteModal,
-    setCurrentUrlTask,
-    setCurrentUrlDay,
-    setShowUrlModal,
     toggleTaskSelection,
     toggleTask,
     toggleSubItems,
@@ -50,10 +45,6 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
     updateSubItemText,
     deleteSubItem,
     addSubItem,
-    repeatTask,
-    openGoogleCalendar,
-    moveTask,
-    deleteTask,
     progressGradient,
     reorderSubItems,
     isDarkCard,
@@ -87,7 +78,8 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
   useEffect(() => {
     if (editingTaskId === task.id && editInputRef.current) {
       editInputRef.current.focus();
-      editInputRef.current.setSelectionRange(0, 0);
+      const end = editInputRef.current.value.length;
+      editInputRef.current.setSelectionRange(end, end);
       editInputRef.current.style.height = 'auto';
       editInputRef.current.style.height = editInputRef.current.scrollHeight + 'px';
     }
@@ -451,7 +443,10 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
                     defaultValue={subItem.text}
                     autoFocus
                     aria-label="Edit sub-item"
-                    onFocus={(e) => setEditText(e.target.value)}
+                    onFocus={(e) => {
+                      setEditText(e.target.value);
+                      e.target.setSelectionRange(e.target.value.length, e.target.value.length);
+                    }}
                     onInput={(e) => setEditText(e.target.value)}
                     onBlur={(e) => updateSubItemText(subItem.id, day, e.target.value)}
                     onKeyDown={(e) => {
@@ -521,8 +516,10 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  deleteSubItem(subItem.id, day);
+                  deleteSubItem(subItem.id);
                 }}
+                title="Delete sub-item"
+                aria-label="Delete sub-item"
                 className={`p-1 rounded ${isDarkBackground ? 'text-white/40 hover:text-red-400' : 'text-gray-400 hover:text-red-500'}`}
               >
                 <X size={14} />
@@ -700,164 +697,19 @@ function TaskItem({ task, day, index, onGripDown = null, isDragging = false, dra
           className={`transition-all duration-200 ${!dragActive && !subDrag && (isHovered || actionMenuOpen || addingSubItemTo === task.id) ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0'} overflow-visible`}
         >
           <div className={`ml-8 p-3 rounded-lg relative z-50`}>
-            <div className="flex items-center justify-around gap-2">
-              {/* No Repeat in the Task Bank: it has no date for a repeat to
-                  start from. Move the task to a day, then set it there. */}
-              {day !== 'TASK_BANK' && (
-                <div className="relative">
-                  <RepeatMenu
-                    onSelect={(frequency) => repeatTask(task, day, frequency)}
-                    onOpenChange={setActionMenuOpen}
-                  />
-                </div>
-              )}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCurrentNoteTask(task);
-                  setShowNoteModal(true);
-                }}
-                className={`p-2 rounded ${isDarkBackground ? 'text-white/80 hover:text-white' : 'text-gray-600 hover:text-gray-800'} transition-colors`}
-                title={task.notes ? 'Edit Note' : 'Add Note'}
-              >
-                <StickyNote
-                  size={20}
-                  fill={task.notes ? '#10b981' : 'none'}
-                  className={task.notes ? 'text-gray-600' : ''}
-                />
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (task.url) {
-                    if (isValidUrl(task.url))
-                      window.open(task.url, '_blank', 'noopener,noreferrer');
-                  } else {
-                    setCurrentUrlTask(task);
-                    setCurrentUrlDay(day);
-                    setShowUrlModal(true);
-                  }
-                }}
-                onContextMenu={(e) => {
-                  if (task.url) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setCurrentUrlTask(task);
-                    setCurrentUrlDay(day);
-                    setShowUrlModal(true);
-                  }
-                }}
-                className={`p-2 rounded ${isDarkBackground ? 'text-white/80 hover:text-white' : 'text-gray-600 hover:text-gray-800'} transition-colors`}
-                title={task.url ? 'Open URL (right-click to edit)' : 'Add URL'}
-              >
-                <Link size={20} color={task.url ? '#10b981' : 'currentColor'} />
-              </button>
-              {day !== 'TASK_BANK' && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openGoogleCalendar(task, day);
-                  }}
-                  className={`p-2 rounded ${isDarkBackground ? 'text-white/80 hover:text-white' : 'text-gray-600 hover:text-gray-800'} transition-colors`}
-                  title="Add to Google Calendar"
-                >
-                  <Calendar size={20} />
-                </button>
-              )}
-              <div className="relative">
-                <MoveMenu
-                  onSelect={(moveType) => moveTask(task.id, day, moveType)}
-                  onOpenChange={setActionMenuOpen}
-                />
-              </div>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  deleteTask(task.id, day, task);
-                }}
-                className={`p-2 rounded text-red-500 hover:text-red-600 transition-colors`}
-              >
-                <X size={20} />
-              </button>
-            </div>
+            <TaskActions
+              task={task}
+              day={day}
+              isDark={isDarkBackground}
+              onMenuOpenChange={setActionMenuOpen}
+            />
           </div>
         </div>
       )}
 
       {isMobile && isExpanded && !bulkMode && (
-        <div className={`mt-2 ml-8 p-3 rounded-lg transition-all duration-200`}>
-          <div className="flex items-center justify-around gap-2">
-            {day !== 'TASK_BANK' && (
-              <div className="relative">
-                <RepeatMenu
-                  onSelect={(frequency) => {
-                    if (isMobile) setPrimedTaskId(null);
-                    repeatTask(task, day, frequency);
-                  }}
-                />
-              </div>
-            )}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setCurrentNoteTask(task);
-                setShowNoteModal(true);
-                if (isMobile) setPrimedTaskId(null);
-              }}
-              className={`p-2 rounded ${isDarkBackground ? 'text-white/80 hover:text-white' : 'text-gray-600 hover:text-gray-800'} transition-colors`}
-              title={task.notes ? 'Edit Note' : 'Add Note'}
-            >
-              <StickyNote
-                size={20}
-                fill={task.notes ? '#10b981' : 'none'}
-                className={task.notes ? 'text-gray-600' : ''}
-              />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (isMobile) setPrimedTaskId(null);
-                setCurrentUrlTask(task);
-                setCurrentUrlDay(day);
-                setShowUrlModal(true);
-              }}
-              className={`p-2 rounded ${isDarkBackground ? 'text-white/80 hover:text-white' : 'text-gray-600 hover:text-gray-800'} transition-colors`}
-              title={task.url ? 'Edit URL' : 'Add URL'}
-            >
-              <Link size={20} color={task.url ? '#10b981' : 'currentColor'} />
-            </button>
-            {day !== 'TASK_BANK' && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (isMobile) setPrimedTaskId(null);
-                  openGoogleCalendar(task, day);
-                }}
-                className={`p-2 rounded ${isDarkBackground ? 'text-white/80 hover:text-white' : 'text-gray-600 hover:text-gray-800'} transition-colors`}
-                title="Add to Google Calendar"
-              >
-                <Calendar size={20} />
-              </button>
-            )}
-            <div className="relative">
-              <MoveMenu
-                onSelect={(moveType) => {
-                  if (isMobile) setPrimedTaskId(null);
-                  moveTask(task.id, day, moveType);
-                }}
-              />
-            </div>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (isMobile) setPrimedTaskId(null);
-                deleteTask(task.id, day, task);
-              }}
-              className={`p-2 rounded text-red-500 hover:text-red-600 transition-colors`}
-            >
-              <X size={20} />
-            </button>
-          </div>
+        <div className={`mt-2 py-3 rounded-lg transition-all duration-200`}>
+          <TaskActions task={task} day={day} isDark={isDarkBackground} />
         </div>
       )}
     </div>

@@ -1,9 +1,10 @@
 // RepeatMenu.jsx
 import { Repeat, Calendar, Settings2 } from 'lucide-react';
-import DropdownMenu from './DropdownMenu'; // Adjust path as needed
+import DropdownMenu from './DropdownMenu';
 import CustomFrequencyPicker from './CustomFrequencyPicker';
 
-const RepeatMenu = ({ onSelect, onOpenChange }) => {
+// Used under each task, and in the card header for all selected tasks (`bulk`)
+const RepeatMenu = ({ onSelect, onOpenChange, bulk = false }) => {
   const options = [
     {
       id: 'daily',
@@ -60,11 +61,14 @@ const RepeatMenu = ({ onSelect, onOpenChange }) => {
 
   return (
     <DropdownMenu
-      triggerIcon={<Repeat size={16} />}
-      triggerTitle="Set repeat frequency"
+      triggerIcon={<Repeat size={bulk ? 20 : 16} />}
+      triggerTitle={bulk ? 'Repeat selected' : 'Set repeat frequency'}
+      compact={bulk}
+      colorClass={bulk ? 'text-purple-500' : undefined}
+      buttonClass="p-2"
       options={options}
       onSelect={onSelect}
-      hoverClass="hover:text-green-500"
+      hoverClass={bulk ? 'hover:text-purple-600' : 'hover:text-green-500'}
       onOpenChange={onOpenChange}
     />
   );

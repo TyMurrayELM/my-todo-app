@@ -1,9 +1,10 @@
 // MoveMenu.jsx
 import { SkipForward, Calendar, CalendarDays, CalendarSearch } from 'lucide-react';
-import DropdownMenu from './DropdownMenu'; // Adjust path as needed g
+import DropdownMenu from './DropdownMenu';
 import { getLocalDateString } from '../lib/dates';
 
-const MoveMenu = ({ onSelect, onOpenChange }) => {
+// Used under each task, and in the card header for all selected tasks (`bulk`)
+const MoveMenu = ({ onSelect, onOpenChange, bulk = false }) => {
   const options = [
     {
       id: 'today',
@@ -52,8 +53,10 @@ const MoveMenu = ({ onSelect, onOpenChange }) => {
 
   return (
     <DropdownMenu
-      triggerIcon={<SkipForward size={16} />}
-      triggerTitle="Move task"
+      triggerIcon={<SkipForward size={bulk ? 20 : 16} />}
+      triggerTitle={bulk ? 'Move selected' : 'Move task'}
+      compact={bulk}
+      colorClass={bulk ? 'text-blue-500' : undefined}
       options={options}
       onSelect={onSelect}
       hoverClass="hover:text-blue-500"

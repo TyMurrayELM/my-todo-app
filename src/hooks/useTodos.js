@@ -8,6 +8,7 @@ import {
   getISOStringForLocalDate,
 } from '../lib/dates';
 import { groupTodosByDay } from '../lib/groupTodosByDay';
+import { rowId, withoutRows, withRowsBack } from '../lib/heldDelete';
 import { rolloverPlan, rolloverUpdates } from '../lib/rollover';
 import { log, logError } from '../lib/log';
 import { MAX_TASK_LENGTH, MAX_NOTES_LENGTH, MAX_URL_LENGTH } from '../lib/constants';
@@ -17,7 +18,7 @@ export const WEEK_CACHE_KEY = 'todoWeekCache';
 
 // How long a deleted task can be brought back
 const UNDO_MS = 6000;
-// The delete waiting for Undo ({ id, user, until }), kept on the device so it
+// The delete waiting for Undo ({ ids, user, until }), kept on the device so it
 // still happens if the app is closed before it reached the database
 const HELD_DELETE_KEY = 'todoHeldDelete';
 const writeHeldDelete = (value) => {
@@ -30,13 +31,17 @@ const writeHeldDelete = (value) => {
 };
 const readHeldDelete = () => {
   try {
-    return JSON.parse(localStorage.getItem(HELD_DELETE_KEY) || 'null');
+    const held = JSON.parse(localStorage.getItem(HELD_DELETE_KEY) || 'null');
+    // Saved by the version before this one, which held a single id
+    return held && !held.ids ? { ...held, ids: [held.id] } : held;
   } catch {
     return null;
   }
 };
-const deleteRow = async ({ id, user }) => {
-  const { error } = await supabase.from('todos').delete().eq('id', id).eq('user_id', user);
+// Whether this delete is still the one saved on the device
+const isStillHeld = ({ ids }) => readHeldDelete()?.ids.join() === ids.join();
+const deleteRows = async ({ ids, user }) => {
+  const { error } = await supabase.from('todos').delete().in('id', ids).eq('user_id', user);
   return error;
 };
 
@@ -67,7 +72,8 @@ export function useTodos({
   // update is rolled back; auto-dismisses.
   const [saveError, setSaveError] = useState(null);
   const saveErrorTimeoutRef = useRef(null);
-  // The deleted task that Undo can still bring back. Its row stays in the
+  // What Undo can still bring back: a task, a sub-item or several tasks.
+  // The rows stay in the
   // database until then; hiddenIds keeps it off the screen meanwhile.
   const [heldDelete, setHeldDelete] = useState(null);
   const heldDeleteRef = useRef(null);
@@ -170,10 +176,10 @@ export function useTodos({
     // A delete the app was closed on before it reached the database
     const leftover = readHeldDelete();
     if (leftover?.user === session.user.id && leftover.until <= Date.now()) {
-      hiddenIdsRef.current.add(leftover.id);
-      const error = await deleteRow(leftover);
+      leftover.ids.forEach((id) => hiddenIdsRef.current.add(id));
+      const error = await deleteRows(leftover);
       if (error) logError('Error finishing a delete:', error);
-      else if (readHeldDelete()?.id === leftover.id) writeHeldDelete(null);
+      else if (isStillHeld(leftover)) writeHeldDelete(null);
     }
 
     await rollOverUnfinished(session.user.id);
@@ -288,16 +294,16 @@ export function useTodos({
     clearTimeout(held.timer);
     heldDeleteRef.current = null;
     setHeldDelete(null);
-    writeHeldDelete({ id: held.id, user: held.user, until: 0 });
-    const error = await deleteRow(held);
+    writeHeldDelete({ ids: held.ids, user: held.user, until: 0 });
+    const error = await deleteRows(held);
     // Closing the app can cut the request off: leave it for the next load
     if (error && document.hidden) return;
-    if (readHeldDelete()?.id === held.id) writeHeldDelete(null);
+    if (isStillHeld(held)) writeHeldDelete(null);
     if (error) {
       logError('Error deleting todo:', error);
-      reportSaveError("Couldn't delete task");
-      hiddenIdsRef.current.delete(held.id);
-      await fetchTodosRef.current(); // put the task back
+      reportSaveError("Couldn't delete");
+      held.ids.forEach((id) => hiddenIdsRef.current.delete(id));
+      await fetchTodosRef.current(); // put them back
     }
   }, []);
   useEffect(() => {
@@ -545,58 +551,23 @@ export function useTodos({
   };
 
   // Bulk delete tasks
-  const bulkDeleteTasks = async (taskIds, day) => {
-    const confirmDelete = window.confirm(
-      `Are you sure you want to delete ${taskIds.length} task(s)?`
-    );
-    if (!confirmDelete) return;
-
-    // Snapshot tasks before removing from UI
-    const tasksToDelete = taskIds.map((id) => tasks[day].find((t) => t.id === id)).filter(Boolean);
-
-    if (tasksToDelete.length === 0) return;
-
-    // Optimistic: remove all selected tasks from UI at once
-    const taskIdSet = new Set(taskIds);
-    const recurringOriginalIds = new Set(
-      tasksToDelete.filter((t) => t.recurring).map((t) => t.originalId || t.id)
-    );
-
-    setTasks((prev) => {
-      const updated = { ...prev };
-      if (recurringOriginalIds.size > 0) {
-        // Recurring tasks appear across all days
-        Object.keys(updated).forEach((dayKey) => {
-          updated[dayKey] = updated[dayKey].filter(
-            (t) => !taskIdSet.has(t.id) && !recurringOriginalIds.has(t.originalId)
-          );
-        });
-      } else {
-        updated[day] = prev[day].filter((t) => !taskIdSet.has(t.id));
-      }
-      return updated;
-    });
+  const bulkDeleteTasks = (taskIds, day) => {
+    const chosen = tasks[day].filter((t) => taskIds.includes(t.id) && !t.pending);
+    if (chosen.length === 0) return;
+    // Undo covers a slip; repeating tasks still ask, as they go from every day
+    const repeating = chosen.filter((t) => t.recurring).length;
+    if (
+      repeating > 0 &&
+      !window.confirm(
+        `${repeating} of these ${repeating === 1 ? 'is a repeating task' : 'are repeating tasks'}. Deleting will remove ${repeating === 1 ? 'it' : 'them'} from all future dates. Are you sure?`
+      )
+    )
+      return;
     clearBulkSelection();
-
-    // Fire all DB deletes in parallel
-    await Promise.all(
-      tasksToDelete.map(async (task) => {
-        try {
-          const actualId = task.isRecurringInstance ? task.originalId : task.id;
-          await supabase
-            .from('todos')
-            .delete()
-            .eq('id', actualId)
-            .eq('user_id', session.user.id)
-            .throwOnError();
-        } catch (error) {
-          logError('Error in bulk delete:', error);
-          reportSaveError("Couldn't delete some tasks");
-        }
-      })
+    holdDelete(
+      chosen.map(rowId),
+      chosen.length === 1 ? 'Task deleted' : `${chosen.length} tasks deleted`
     );
-
-    await fetchTodos();
   };
 
   // Bulk complete tasks
@@ -1028,51 +999,12 @@ export function useTodos({
   };
 
   // Delete a sub-item
-  const deleteSubItem = async (subItemId, day) => {
-    // Find the parent task and sub-item for potential revert
-    const parentTask = tasks[day].find(
-      (task) => task.subItems && task.subItems.some((sub) => sub.id === subItemId)
-    );
-    const deletedSubItem = parentTask?.subItems.find((sub) => sub.id === subItemId);
-
-    // Optimistic update - remove from UI immediately
-    setTasks((prev) => ({
-      ...prev,
-      [day]: prev[day].map((task) =>
-        task.subItems && task.subItems.some((sub) => sub.id === subItemId)
-          ? { ...task, subItems: task.subItems.filter((sub) => sub.id !== subItemId) }
-          : task
-      ),
-    }));
-
-    // Sync to database
-    try {
-      // A just-added sub-item may still be saving; wait for its real id
-      const realId = await resolveSubItemId(subItemId);
-      if (realId === null) return; // insert failed; nothing in the DB to delete
-
-      const { error } = await supabase
-        .from('todos')
-        .delete()
-        .eq('id', realId)
-        .eq('user_id', session.user.id);
-
-      if (error) throw error;
-    } catch (error) {
-      logError('Error deleting sub-item:', error);
-      reportSaveError("Couldn't delete sub-item");
-      // Revert optimistic update on failure
-      if (parentTask && deletedSubItem) {
-        setTasks((prev) => ({
-          ...prev,
-          [day]: prev[day].map((task) =>
-            task.id === parentTask.id
-              ? { ...task, subItems: [...task.subItems, deletedSubItem] }
-              : task
-          ),
-        }));
-      }
-    }
+  const deleteSubItem = async (subItemId) => {
+    setTasks((prev) => withoutRows(prev, [subItemId]));
+    // A just-added sub-item may still be saving; wait for its real id
+    const realId = await resolveSubItemId(subItemId);
+    if (realId === null) return; // insert failed; nothing in the DB to delete
+    holdDelete([realId], 'Sub-item deleted');
   };
 
   // Update a sub-item's note. Every day's card that shows the parent gets it
@@ -1325,10 +1257,7 @@ export function useTodos({
     }
   };
 
-  const deleteTask = async (taskId, day, task) => {
-    // Get the actual task ID (template ID for recurring instances)
-    const actualId = task.isRecurringInstance ? task.originalId : taskId;
-
+  const deleteTask = (task) => {
     // Confirm deletion for recurring tasks
     if (task.recurring) {
       const confirmDelete = window.confirm(
@@ -1337,36 +1266,23 @@ export function useTodos({
       if (!confirmDelete) return;
     }
 
-    // Optimistic update - remove from UI immediately
-    // For recurring tasks, remove all instances across all days
-    if (task.recurring) {
-      setTasks((prev) => {
-        const updated = { ...prev };
-        Object.keys(updated).forEach((dayKey) => {
-          updated[dayKey] = updated[dayKey].filter(
-            (t) => t.id !== taskId && t.originalId !== actualId
-          );
-        });
-        return updated;
-      });
-    } else {
-      setTasks((prev) => ({
-        ...prev,
-        [day]: prev[day].filter((t) => t.id !== taskId),
-      }));
-    }
+    holdDelete([rowId(task)], 'Task deleted');
+  };
 
-    // The database delete waits out the Undo bar
+  // Every delete goes through here: the rows leave the screen at once, and the
+  // database delete waits out the Undo bar.
+  const holdDelete = (ids, label) => {
     commitDelete(); // one Undo at a time: an earlier delete goes through now
     const held = {
-      id: actualId,
+      ids,
+      label,
       user: session.user.id,
-      task,
-      day,
-      date: viewDatesRef.current?.[day], // undefined for the Task Bank
+      before: tasks,
+      dates: viewDatesRef.current || {},
     };
-    hiddenIdsRef.current.add(actualId);
-    writeHeldDelete({ id: held.id, user: held.user, until: Date.now() + UNDO_MS });
+    ids.forEach((id) => hiddenIdsRef.current.add(id));
+    setTasks((prev) => withoutRows(prev, ids));
+    writeHeldDelete({ ids, user: held.user, until: Date.now() + UNDO_MS });
     held.timer = setTimeout(commitDelete, UNDO_MS);
     heldDeleteRef.current = held;
     setHeldDelete(held);
@@ -1378,17 +1294,14 @@ export function useTodos({
     clearTimeout(held.timer);
     heldDeleteRef.current = null;
     setHeldDelete(null);
-    hiddenIdsRef.current.delete(held.id);
+    held.ids.forEach((id) => hiddenIdsRef.current.delete(id));
     writeHeldDelete(null);
-    // Back at once if its day is still on screen; the reload brings the rest
-    // (every day of a repeating task, or the right week)
-    if (!held.task.recurring && viewDatesRef.current?.[held.day] === held.date) {
-      setTasks((prev) =>
-        prev[held.day].some((t) => t.id === held.task.id)
-          ? prev
-          : { ...prev, [held.day]: [...prev[held.day], held.task] }
-      );
-    }
+    // Back at once on the days still on screen; the reload brings the rest
+    const now = viewDatesRef.current || {};
+    const before = Object.fromEntries(
+      Object.entries(held.before).filter(([d]) => now[d] === held.dates[d])
+    );
+    setTasks((prev) => withRowsBack(prev, before, held.ids));
     fetchTodos();
   };
 

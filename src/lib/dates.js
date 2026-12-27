@@ -61,8 +61,9 @@ export const getISOStringForLocalDate = (date) => {
   return `${year}-${month}-${day}T12:00:00.000Z`;
 };
 
+// 'December 27, 2026'
 export const formatDate = (date) =>
-  `${date.toLocaleString('default', { month: 'long' })}, ${date.getDate()} ${date.getFullYear()}`;
+  date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
 
 export const shouldShowOnDate = (task, targetDate) => {
   if (!task.recurring || !task.repeat_frequency) return false;

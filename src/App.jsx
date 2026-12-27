@@ -13,7 +13,6 @@ import { isDone } from './lib/workouts';
 import { AppProvider } from './components/AppContext';
 import NoteModal from './components/NoteModal';
 import UrlModal from './components/UrlModal';
-import { isDatePickerActive } from './lib/utils';
 import { log, logError } from './lib/log';
 import { cardInk } from './lib/cardInk';
 import { createGoogleCalendarUrl } from './lib/calendar';
@@ -39,8 +38,6 @@ function App() {
   // Bulk action state
   const [bulkMode, setBulkMode] = useState(false);
   const [selectedTasks, setSelectedTasks] = useState([]);
-  const [showBulkMoveOptions, setShowBulkMoveOptions] = useState(false);
-  const [showBulkRepeatOptions, setShowBulkRepeatOptions] = useState(false);
 
   // State for managing which tasks have their sub-items expanded
   const [expandedSubItems, setExpandedSubItems] = useState({});
@@ -159,34 +156,9 @@ function App() {
     if (value !== selectedDay) {
       setBulkMode(false);
       setSelectedTasks([]);
-      setShowBulkMoveOptions(false);
-      setShowBulkRepeatOptions(false);
     }
     setSelectedDay(value);
   };
-
-  // Close bulk action dropdowns when clicking outside
-  useEffect(() => {
-    const handleClickOutside = () => {
-      // Never close while a native date picker is up — the stray click that
-      // follows opening it would unmount the input and dismiss the picker
-      if (isDatePickerActive()) return;
-      setShowBulkMoveOptions(false);
-      setShowBulkRepeatOptions(false);
-    };
-
-    if (showBulkMoveOptions || showBulkRepeatOptions) {
-      // Add a small delay to prevent immediate closing when opening
-      const timer = setTimeout(() => {
-        document.addEventListener('click', handleClickOutside);
-      }, 100);
-
-      return () => {
-        clearTimeout(timer);
-        document.removeEventListener('click', handleClickOutside);
-      };
-    }
-  }, [showBulkMoveOptions, showBulkRepeatOptions]);
 
   const getBackgroundColor = (index) => BG_THEMES[colorTheme][index];
   // Whether a card takes white text, or near-black in place of the usual greys
@@ -302,8 +274,6 @@ function App() {
     setIsNavigating(true);
     setBulkMode(false);
     setSelectedTasks([]);
-    setShowBulkMoveOptions(false);
-    setShowBulkRepeatOptions(false);
     const newDate = new Date(currentDate);
     newDate.setDate(currentDate.getDate() + direction);
 
@@ -329,8 +299,6 @@ function App() {
     setIsNavigating(true);
     setBulkMode(false);
     setSelectedTasks([]);
-    setShowBulkMoveOptions(false);
-    setShowBulkRepeatOptions(false);
 
     const newIndex = newDate.getDay();
     const newDays = [...DAY_NAMES.slice(newIndex), ...DAY_NAMES.slice(0, newIndex)];
@@ -580,10 +548,6 @@ function App() {
     toggleTaskSelection,
     selectAllTasks,
     deselectAllTasks,
-    showBulkMoveOptions,
-    setShowBulkMoveOptions,
-    showBulkRepeatOptions,
-    setShowBulkRepeatOptions,
     bulkCompleteTasks,
     bulkMoveTasks,
     bulkRepeatTasks,
@@ -754,7 +718,7 @@ function App() {
             role="status"
             className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-md bg-gray-900 text-white rounded-xl shadow-lg pl-4 pr-1.5 py-1.5 flex items-center justify-between"
           >
-            <span className="text-sm">Task deleted</span>
+            <span className="text-sm">{heldDelete.label}</span>
             <button
               onClick={undoDelete}
               className="h-11 px-4 text-sm font-semibold text-amber-300 hover:text-amber-200"
