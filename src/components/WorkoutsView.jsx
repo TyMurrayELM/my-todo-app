@@ -1,17 +1,21 @@
 import { useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, ChevronDown, Check } from 'lucide-react';
 import { accentVars } from '../lib/accents';
+import WorkoutTypesEditor from './WorkoutTypesEditor';
 import { getLocalDateString, parseUTCDateAsLocal } from '../lib/dates';
 import {
-  PARTS,
   EXTRAS,
   MAX_WORKOUT_NOTE,
-  MAX_CARDIO_TYPE,
+  MAX_DETAIL_TYPE,
   emptyEntry,
   isWorkout,
   isDone,
   partPatch,
-  cardioTypes,
+  detailTypes,
+  detailOf,
+  detailText,
+  withDetail,
+  starterTypes,
   partLabel,
   parseMinutes,
   daysBetween,
@@ -38,17 +42,11 @@ const longDate = (day) =>
     year: 'numeric',
   });
 
-// '15 min · Incline Walk', or '' with nothing entered
-const cardioSummary = (entry) =>
-  [entry.cardio_min && `${entry.cardio_min} min`, entry.cardio_type.trim()]
-    .filter(Boolean)
-    .join(' · ');
-
-// Minutes and type of cardio, opened from the Cardio button. Typing saves as
-// it goes, like the rest of the screen; Save closes the box, and the Cardio
-// button then shows what was entered.
-function CardioDetails({ entry, types, onChange, onClose, onRemove }) {
-  const [minutes, setMinutes] = useState(() => entry.cardio_min ?? '');
+// Minutes and kind for one part ("15 min, Incline Walk"), opened from its
+// button. Typing saves as it goes, like the rest of the screen; Save closes
+// the box, and the button then shows what was entered.
+function PartDetails({ label, detail, kinds, onChange, onClose, onRemove }) {
+  const [minutes, setMinutes] = useState(() => detail.min ?? '');
   return (
     <form
       onSubmit={(e) => {
@@ -59,7 +57,7 @@ function CardioDetails({ entry, types, onChange, onClose, onRemove }) {
     >
       <div className="grid grid-cols-[6.5rem_1fr] gap-2">
         <label className="text-[11px] font-medium text-gray-600">
-          Cardio minutes
+          Minutes
           <input
             type="text"
             inputMode="decimal"
@@ -67,7 +65,7 @@ function CardioDetails({ entry, types, onChange, onClose, onRemove }) {
             maxLength={5}
             onChange={(e) => {
               setMinutes(e.target.value);
-              onChange({ cardio_min: parseMinutes(e.target.value) });
+              onChange({ min: parseMinutes(e.target.value) });
             }}
             className={`${inputCls} mt-1 text-center`}
           />
@@ -76,22 +74,22 @@ function CardioDetails({ entry, types, onChange, onClose, onRemove }) {
           Type
           <input
             type="text"
-            value={entry.cardio_type}
-            maxLength={MAX_CARDIO_TYPE}
-            onChange={(e) => onChange({ cardio_type: e.target.value })}
-            placeholder="Pick or type one"
+            value={detail.type}
+            maxLength={MAX_DETAIL_TYPE}
+            onChange={(e) => onChange({ type: e.target.value })}
+            placeholder={kinds.length ? 'Pick or type one' : 'Optional'}
             className={`${inputCls} mt-1`}
           />
         </label>
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
-        {types.map((t) => {
-          const on = t.toLowerCase() === entry.cardio_type.trim().toLowerCase();
+        {kinds.map((t) => {
+          const on = t.toLowerCase() === detail.type.trim().toLowerCase();
           return (
             <button
               key={t}
               type="button"
-              onClick={() => onChange({ cardio_type: on ? '' : t })}
+              onClick={() => onChange({ type: on ? '' : t })}
               aria-pressed={on}
               className={`rounded-full border px-3 py-1 text-xs font-medium ${
                 on
@@ -106,17 +104,17 @@ function CardioDetails({ entry, types, onChange, onClose, onRemove }) {
       </div>
       <button
         type="submit"
-        disabled={!cardioSummary(entry)}
+        disabled={detail.min == null && !detail.type.trim()}
         className="mt-3 w-full rounded-lg bg-[color:var(--pa-700)] px-4 py-2 text-sm font-semibold text-white hover:bg-[color:var(--pa-800)] disabled:opacity-40"
       >
-        Save cardio
+        Save {label}
       </button>
       <button
         type="button"
         onClick={onRemove}
         className="mt-1 w-full py-1 text-xs font-medium text-gray-500 hover:text-gray-700"
       >
-        Remove cardio from this day
+        Remove {label} from this day
       </button>
     </form>
   );
@@ -174,16 +172,18 @@ function DayDetails({ entry, onChange }) {
 }
 
 export default function WorkoutsView({ workouts, colorTheme }) {
-  const { byDay, entries, loaded, saving, savedDay, error, saveDay, retry } = workouts;
+  const { byDay, entries, types, saveTypes, loaded, saving, savedDay, error, saveDay, retry } =
+    workouts;
   const [today, setToday] = useState(() => getLocalDateString(new Date()));
   const [day, setDay] = useState(today);
-  // The day whose cardio box is open, if any
-  const [cardioDay, setCardioDay] = useState(null);
+  // The part whose minutes box is open, if any
+  const [openPart, setOpenPart] = useState(null);
+  const [editingTypes, setEditingTypes] = useState(false);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [year, setYear] = useState(Number(today.slice(0, 4)));
 
   const pickDay = (next) => {
-    setCardioDay(null);
+    setOpenPart(null);
     setDay(next);
     setMonth(next.slice(0, 7));
   };
@@ -196,6 +196,7 @@ export default function WorkoutsView({ workouts, colorTheme }) {
       if (document.hidden || now === today) return;
       setToday(now);
       if (day === today) {
+        setOpenPart(null);
         setDay(now);
         setMonth(now.slice(0, 7));
       }
@@ -230,10 +231,35 @@ export default function WorkoutsView({ workouts, colorTheme }) {
     );
   }
 
+  const usedKeys = new Set(entries.flatMap((e) => e.parts));
+  if (editingTypes || types.length === 0) {
+    const first = types.length === 0;
+    const close = () => {
+      setOpenPart(null);
+      setEditingTypes(false);
+      window.scrollTo(0, 0);
+    };
+    return (
+      <div className="mx-auto max-w-md pb-16" style={accentVars(colorTheme)}>
+        <WorkoutTypesEditor
+          initial={first ? starterTypes() : types}
+          usedKeys={usedKeys}
+          first={first}
+          onSave={async (list) => {
+            const ok = await saveTypes(list);
+            if (ok) close();
+            return ok;
+          }}
+          onCancel={close}
+        />
+      </div>
+    );
+  }
+
   const entry = byDay[day] || emptyEntry(day);
   const last = lastTrained(entries, day);
-  const due = duePart(entries, day);
-  const likely = projectDays(entries, today);
+  const due = duePart(entries, day, types);
+  const likely = projectDays(entries, today, types);
   // The last month worth opening: this one, or the next once projections reach it
   const lastMonth = (Object.keys(likely).sort().at(-1) || today).slice(0, 7);
 
@@ -246,6 +272,10 @@ export default function WorkoutsView({ workouts, colorTheme }) {
     (a, b) => b - a
   );
   const summary = yearSummary(entries, year);
+  // Hidden types still show where they have something to show
+  const dayTypes = types.filter((t) => !t.hidden || entry.parts.includes(t.key));
+  const yearTypes = types.filter((t) => !t.hidden || summary.counts[t.key]);
+  const openType = entry.parts.includes(openPart) && types.find((t) => t.key === openPart);
   // The year under way is compared with the same stretch of the one before
   const through = year === thisYear ? today.slice(5) : '12-31';
   const before = years.includes(year - 1) ? yearSummary(entries, year - 1, through).days : null;
@@ -289,18 +319,18 @@ export default function WorkoutsView({ workouts, colorTheme }) {
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2">
-          {PARTS.map((p) => {
+          {dayTypes.map((p) => {
             const on = entry.parts.includes(p.key);
-            const isCardio = p.key === 'CARDIO';
-            const details = isCardio && cardioSummary(entry);
+            const details = detailText(entry, p.key);
             return (
               <button
                 key={p.key}
                 onClick={() => {
-                  // Cardio, once picked, opens and closes its details instead
-                  // of coming off, so a stray tap can't lose them
-                  if (isCardio) setCardioDay(on && cardioDay === day ? null : day);
-                  if (!isCardio || !on) saveDay(day, partPatch(entry, p.key, today));
+                  // A part with minutes, once picked, opens and closes them
+                  // instead of coming off, so a stray tap can't lose them
+                  const opens = p.track_details || !!details;
+                  if (opens) setOpenPart(on && openPart === p.key ? null : p.key);
+                  if (!opens || !on) saveDay(day, partPatch(entry, p.key, today, types));
                 }}
                 aria-pressed={on}
                 className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left ${
@@ -314,7 +344,7 @@ export default function WorkoutsView({ workouts, colorTheme }) {
                 }`}
               >
                 <span className="min-w-0">
-                  <span className="block text-sm font-semibold">{p.label}</span>
+                  <span className="block break-words text-sm font-semibold">{p.label}</span>
                   {details && <span className="block break-words text-xs">{details}</span>}
                 </span>
                 {on && entry.done && (
@@ -334,16 +364,21 @@ export default function WorkoutsView({ workouts, colorTheme }) {
           })}
         </div>
 
-        {cardioDay === day && entry.parts.includes('CARDIO') && (
-          <CardioDetails
-            key={`cardio-${day}`}
-            entry={entry}
-            types={cardioTypes(entries.filter((e) => e.day !== day))}
-            onChange={(patch) => saveDay(day, patch)}
-            onClose={() => setCardioDay(null)}
+        {openType && (
+          <PartDetails
+            key={`${day}-${openPart}`}
+            label={openType.label}
+            detail={detailOf(entry, openPart)}
+            kinds={detailTypes(
+              entries.filter((e) => e.day !== day),
+              openPart,
+              openType.choices
+            )}
+            onChange={(patch) => saveDay(day, { details: withDetail(entry, openPart, patch) })}
+            onClose={() => setOpenPart(null)}
             onRemove={() => {
-              setCardioDay(null);
-              saveDay(day, partPatch(entry, 'CARDIO', today));
+              setOpenPart(null);
+              saveDay(day, partPatch(entry, openPart, today, types));
             }}
           />
         )}
@@ -404,12 +439,12 @@ export default function WorkoutsView({ workouts, colorTheme }) {
           {monthGrid(monthYear, monthNumber - 1).map((cell, i) => {
             if (!cell) return <span key={i} />;
             const e = byDay[cell];
-            const guess = likely[cell] && partLabel(likely[cell]);
+            const guess = likely[cell] && partLabel(likely[cell], types);
             const text = e
               ? [
-                  ...e.parts.map(partLabel),
-                  e.cardio_min && `${e.cardio_min} min cardio`,
-                  e.cardio_type,
+                  ...e.parts.map((k) =>
+                    [partLabel(k, types), detailText(e, k)].filter(Boolean).join(' ')
+                  ),
                   isWorkout(e) && !e.done && 'not marked done',
                   e.note,
                 ]
@@ -439,8 +474,11 @@ export default function WorkoutsView({ workouts, colorTheme }) {
                 </span>
                 {isWorkout(e) ? (
                   e.parts.slice(0, 2).map((part, n) => (
-                    <span key={part} className="text-[10px] font-semibold leading-[13px]">
-                      {partLabel(part)}
+                    <span
+                      key={part}
+                      className="w-full truncate text-center text-[10px] font-semibold leading-[13px]"
+                    >
+                      {partLabel(part, types)}
                       {n === 1 && e.parts.length > 2 ? '+' : ''}
                     </span>
                   ))
@@ -490,14 +528,26 @@ export default function WorkoutsView({ workouts, colorTheme }) {
           </p>
         )}
         <dl className="mt-3 grid grid-cols-4 gap-2">
-          {PARTS.map((p) => (
+          {yearTypes.map((p) => (
             <div key={p.key} className="rounded-lg bg-gray-50 py-2 text-center">
-              <dd className="text-base font-semibold text-gray-800">{summary.counts[p.key]}</dd>
-              <dt className="text-[11px] text-gray-500">{p.label}</dt>
+              <dd className="text-base font-semibold text-gray-800">
+                {summary.counts[p.key] || 0}
+              </dd>
+              <dt className="break-words px-1 text-[11px] text-gray-500">{p.label}</dt>
             </div>
           ))}
         </dl>
       </section>
+
+      <button
+        onClick={() => {
+          setEditingTypes(true);
+          window.scrollTo(0, 0);
+        }}
+        className="mx-auto block py-2 text-sm font-medium text-[color:var(--pa-700)] hover:underline"
+      >
+        Edit workout types
+      </button>
     </div>
   );
 }

@@ -37,7 +37,8 @@ and tell them what will break until they run it.
 - `src/hooks/useTodos.js` and `src/hooks/usePeople.js` own data loading and saving.
 - `src/components/PeopleView.jsx` is the People (relationship manager) screen.
 - `src/components/WorkoutsView.jsx` and `src/hooks/useWorkouts.js` are the Workouts
-  screen (owner only, via `workout_access`). This repo is public: never commit workout
+  screen, for accounts in `workout_access`. Each has its own list of workout types
+  (`workout_types`, edited in `WorkoutTypesEditor.jsx`). This repo is public: never commit workout
   history or other personal data.
 - Sports teams on a person are picked from a built-in list, not typed
   (`src/lib/teams.js`; the list is `src/lib/teamList.js`, rebuilt from ESPN with

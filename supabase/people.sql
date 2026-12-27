@@ -274,3 +274,56 @@ create policy "workout_days: own rows, Workouts access only" on public.workout_d
 alter table public.workout_days
   add column if not exists done boolean not null default true,
   add column if not exists cardio_type text check (char_length(cardio_type) <= 40);
+
+-- 18. Workouts: each person's own types (added 2026-12-26) ------------------------
+-- workout_days.parts holds these keys. A key never changes, so a type can be
+-- renamed or hidden and its past workouts stay. An account with no types yet
+-- gets a setup screen.
+create table if not exists public.workout_types (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  key text not null check (char_length(key) between 1 and 40),
+  label text not null check (char_length(label) between 1 and 24),
+  sort smallint not null default 0,
+  in_rotation boolean not null default false,
+  track_details boolean not null default false,
+  choices text[] not null default '{}' check (cardinality(choices) <= 20),
+  hidden boolean not null default false,
+  primary key (user_id, key)
+);
+alter table public.workout_types enable row level security;
+drop policy if exists "workout_types: own rows, Workouts access only" on public.workout_types;
+create policy "workout_types: own rows, Workouts access only" on public.workout_types
+  for all
+  using (
+    user_id = auth.uid()
+    and exists (select 1 from public.workout_access a where a.user_id = auth.uid())
+  )
+  with check (
+    user_id = auth.uid()
+    and exists (select 1 from public.workout_access a where a.user_id = auth.uid())
+  );
+
+-- The list the app had built in, for whoever was already logging with it
+insert into public.workout_types
+  (user_id, key, label, sort, in_rotation, track_details, choices)
+select a.user_id, t.key, t.label, t.sort, t.in_rotation, t.track_details,
+  case when t.key = 'CARDIO' then '{Bike,Run,Walk,Stairs,Row,Elliptical}' else '{}' end::text[]
+from public.workout_access a
+cross join (values
+  ('BIS', 'Bis', 0, true, false),
+  ('TRIS', 'Tris', 1, true, false),
+  ('DELTS', 'Delts', 2, true, false),
+  ('CHEST', 'Chest', 3, true, false),
+  ('BACK', 'Back', 4, true, false),
+  ('LEGS', 'Legs', 5, true, false),
+  ('ABS', 'Abs', 6, false, false),
+  ('CARDIO', 'Cardio', 7, false, true)
+) as t (key, label, sort, in_rotation, track_details)
+where exists (select 1 from public.workout_days d where d.user_id = a.user_id)
+  and not exists (select 1 from public.workout_types w where w.user_id = a.user_id);
+
+-- Minutes and kind for any type, like {"CARDIO": {"min": 15, "type": "Bike"}}.
+-- Replaces cardio_min and cardio_type, which the app still reads on older days.
+alter table public.workout_days
+  add column if not exists details jsonb not null default '{}'::jsonb
+    check (jsonb_typeof(details) = 'object' and char_length(details::text) <= 4000);
