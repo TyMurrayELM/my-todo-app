@@ -48,6 +48,8 @@ export function useWorkouts(session) {
   const latest = useRef({});
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The day last saved, so the screen can say so
+  const [savedDay, setSavedDay] = useState(null);
   const [error, setError] = useState(null);
   // Days changed here and not saved yet, and whether a save is running
   const unsaved = useRef(new Set());
@@ -145,6 +147,7 @@ export function useWorkouts(session) {
       }
       // Changed again while saving: leave it marked, and send it once more
       if (latest.current[day] === entry) unsaved.current.delete(day);
+      setSavedDay(day);
     }
     running.current = false;
     setSaving(false);
@@ -170,5 +173,16 @@ export function useWorkouts(session) {
 
   const entries = useMemo(() => Object.values(byDay), [byDay]);
 
-  return { hasAccess, byDay, entries, loaded, saving, error, saveDay, reload: load, retry };
+  return {
+    hasAccess,
+    byDay,
+    entries,
+    loaded,
+    saving,
+    savedDay,
+    error,
+    saveDay,
+    reload: load,
+    retry,
+  };
 }

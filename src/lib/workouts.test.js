@@ -11,6 +11,7 @@ import {
   daysBetween,
   lastTrained,
   duePart,
+  projectDays,
   formatSince,
   monthGrid,
   yearSummary,
@@ -100,6 +101,28 @@ describe('rotation', () => {
 
   it('suggests the part left longest', () => {
     expect(duePart(week, '2026-12-26')).toBe('TRIS');
+  });
+
+  it('projects the days ahead, today included until something is entered', () => {
+    expect(projectDays(week, '2026-12-26')).toEqual({
+      '2026-12-26': 'TRIS',
+      '2026-12-27': 'BACK',
+      '2026-12-28': 'LEGS',
+      '2026-12-29': 'BIS',
+      '2026-12-30': 'DELTS',
+      '2026-12-31': 'CHEST',
+    });
+    expect(projectDays([], '2026-12-26')).toEqual({});
+  });
+
+  it('projects from what today holds: a plan counts, a sick day moves on', () => {
+    const planned = { ...entry('2026-12-26', 'BACK'), done: false };
+    expect(projectDays([...week, planned], '2026-12-26', 2)).toEqual({
+      '2026-12-27': 'TRIS',
+      '2026-12-28': 'LEGS',
+    });
+    const sick = { ...emptyEntry('2026-12-26'), note: 'Sick' };
+    expect(projectDays([...week, sick], '2026-12-26', 1)).toEqual({ '2026-12-27': 'TRIS' });
   });
 
   it('puts a part never trained first', () => {

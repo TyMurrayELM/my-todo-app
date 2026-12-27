@@ -105,14 +105,44 @@ export const lastTrained = (entries, upTo) => {
   return last;
 };
 
+// The rotation part whose last day is furthest back. Null with no history.
+const longestLeft = (last) => {
+  const rotation = PARTS.filter((p) => p.rotation);
+  if (!rotation.some((p) => last[p.key])) return null;
+  return rotation.reduce((a, b) => ((last[b.key] || '') < (last[a.key] || '') ? b : a)).key;
+};
+
 // The rotation part left longest before `day`. Null when `day` already has a
 // workout picked, or when nothing has been logged yet.
 export const duePart = (entries, day) => {
   if (entries.some((e) => e.day === day && isWorkout(e))) return null;
-  const last = lastTrained(entries, day);
-  const rotation = PARTS.filter((p) => p.rotation);
-  if (!rotation.some((p) => last[p.key])) return null;
-  return rotation.reduce((a, b) => ((last[b.key] || '') < (last[a.key] || '') ? b : a)).key;
+  return longestLeft(lastTrained(entries, day));
+};
+
+export const addDays = (day, by) => {
+  const date = parseUTCDateAsLocal(day);
+  date.setDate(date.getDate() + by);
+  return getLocalDateString(date);
+};
+
+// The likely rotation part for the days ahead: day -> part key. Each day takes
+// the part left longest, as if the days before it went to plan. Includes today
+// while nothing is entered for it. Checked against three years of history, this
+// beat guessing from weekdays, and past five days it was no better than chance.
+export const projectDays = (entries, today, count = 5) => {
+  const last = lastTrained(entries, today);
+  const now = entries.find((e) => e.day === today);
+  // Picked for today but not done yet: expect it to be
+  for (const part of now?.parts ?? []) last[part] = today;
+  const likely = {};
+  for (let i = now && !isEmptyEntry(now) ? 1 : 0; i <= count; i++) {
+    const part = longestLeft(last);
+    if (!part) break;
+    const day = addDays(today, i);
+    likely[day] = part;
+    last[part] = day;
+  }
+  return likely;
 };
 
 export const formatSince = (from, to) => {
